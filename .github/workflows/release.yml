@@ -1,127 +1,211 @@
 name: Build and Release
 
+# A release is decided by semantic-release from the commits on main, built for
+# every platform, install-tested, and only then tagged and published:
+#
+#   plan     the checks the release always ran (type-check, JavaScript
+#            build), then: which version would this commit release?
+#            (semantic-release --dry-run; nothing written)
+#   build    rust-npm-release.yml at that version: the proxy for six
+#            platforms, packed as fbi-proxy plus one package per platform,
+#            and installed with bun, npm and pnpm on Linux, macOS, Windows
+#   release  semantic-release: CHANGELOG.md and the release commit, git tag,
+#            the crate to crates.io, and the GitHub release with the six
+#            binaries under the names they always had. Not the npm package.
+#   publish  npm: the platform builds, then fbi-proxy, as packed by build
+#   verify   install fbi-proxy from npm on every OS and run it
+#
+# Nothing is tagged or published unless build passed. `rehearse` runs plan
+# and build only. If publish or verify fails, "Re-run failed jobs" finishes
+# the same version; publishing a version twice is harmless.
+#
+# The build pipeline lives in https://github.com/snomiao/rustify. npm trusted
+# publishing is configured for this file: https://www.npmjs.com/package/fbi-proxy/settings,
+# GitHub Actions, snomiao/fbi-proxy, release.yml. The platform builds are
+# versions of fbi-proxy (fbi-proxy@1.2.3-linux-x64), so they need no setup of
+# their own.
+
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      rehearse:
+        description: "Build, pack and install-test on every platform, but tag and publish nothing"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    name: Build proxy binary
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            binary_name: fbi-proxy-linux-x64
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            binary_name: fbi-proxy-linux-arm64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            binary_name: fbi-proxy-windows-x64.exe
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
-            binary_name: fbi-proxy-windows-arm64.exe
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            binary_name: fbi-proxy-macos-x64
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            binary_name: fbi-proxy-macos-arm64
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install cross-compilation tools
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Build binary
-        run: |
-          cargo build --release --bin fbi-proxy --target ${{ matrix.target }}
-
-      - name: Prepare binary
-        shell: bash
-        run: |
-          mkdir -p release
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cp target/${{ matrix.target }}/release/fbi-proxy.exe release/${{ matrix.binary_name }}
-          else
-            cp target/${{ matrix.target }}/release/fbi-proxy release/${{ matrix.binary_name }}
-            chmod +x release/${{ matrix.binary_name }}
-          fi
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.binary_name }}
-          path: release/${{ matrix.binary_name }}
-
-  release:
-    name: Semantic Release
-    needs: build
+  plan:
+    if: github.repository_owner == 'snomiao'
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository_owner == 'snomiao'
+    timeout-minutes: 15
     permissions:
-      contents: write
-      id-token: write
-      issues: write
-      pull-requests: write
-      packages: write
+      contents: write # semantic-release checks that it could push
+    outputs:
+      version: ${{ steps.next.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v6
-        with:
-          node-version: latest
-          # Note: Do NOT set registry-url when using semantic-release
-          # It creates an .npmrc that conflicts with semantic-release auth
+          persist-credentials: false
+
       - uses: oven-sh/setup-bun@v2
-      - name: Ensure npm 11.5.1+ for OIDC support
-        run: npm install -g npm@latest
-      - run: bun install
-      # dont build rs here
-      - run: bun run build:ts
-      - run: bun run build:js
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          path: release
+          node-version: 24
 
-      - name: Flatten artifacts
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Type-check
+        run: bun run build:ts
+
+      - name: Build the JavaScript
+        run: bun run build:js
+
+      # semantic-release logs "The next release version is 1.2.3" (or "There
+      # is no previous release, the next release version is 1.0.0") on a line
+      # of its own scope; with nothing to release it logs neither. Its
+      # plugins' lines and the release notes after it repeat commit messages,
+      # so only that line, the last of its kind, is taken. The cargo plugin
+      # logs in to crates.io while it verifies, dry run or not, so it gets
+      # its token here too.
+      - name: Next version (dry run)
+        id: next
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          mkdir -p release-flat
-          find release -type f -exec cp {} release-flat/ \;
-          ls -la release-flat/
-          rm -rf release
-          mv release-flat release
+          bunx semantic-release --dry-run | tee semantic-release.log
+          version="$(sed -E 's/\x1b\[[0-9;]*m//g' semantic-release.log \
+            | sed -nE 's/^\[[^]]*\] \[semantic-release\] [^[]*(The|There is no previous release, the) next release version is ([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)$/\2/p' \
+            | tail -n 1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${version:-none, nothing to release}"
 
-      - name: Set execute permissions for binaries
+  build:
+    needs: plan
+    if: needs.plan.outputs.version != '' || inputs.rehearse
+    uses: ./.github/workflows/rust-npm-release.yml
+    with:
+      version: ${{ needs.plan.outputs.version || format('0.0.0-rehearsal.{0}', github.run_number) }}
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.version != '' && !inputs.rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # release commit, tag, GitHub release
+      issues: write # semantic-release comments
+      pull-requests: write # semantic-release comments
+    outputs:
+      version: ${{ steps.released.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # The GitHub release carries the binaries that build made and
+      # install-tested, under the names it has always given them
+      # (.releaserc.json).
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native
+
+      - name: Name the binaries as the GitHub release does
         run: |
-          chmod +x release/fbi-proxy-linux-x64 || true
-          chmod +x release/fbi-proxy-linux-arm64 || true
-          chmod +x release/fbi-proxy-macos-x64 || true
-          chmod +x release/fbi-proxy-macos-arm64 || true
-          ls -la release/
+          mkdir -p release
+          cp native/native-linux-x64/fbi-proxy release/fbi-proxy-linux-x64
+          cp native/native-linux-arm64/fbi-proxy release/fbi-proxy-linux-arm64
+          cp native/native-darwin-x64/fbi-proxy release/fbi-proxy-macos-x64
+          cp native/native-darwin-arm64/fbi-proxy release/fbi-proxy-macos-arm64
+          cp native/native-win32-x64/fbi-proxy.exe release/fbi-proxy-windows-x64.exe
+          cp native/native-win32-arm64/fbi-proxy.exe release/fbi-proxy-windows-arm64.exe
+          chmod +x release/*
+          ls -la release
 
-      # IMPORTANT: For npm OIDC to work, you must configure Trusted Publisher at:
-      # https://www.npmjs.com/package/fbi-proxy/settings
-      # Provider: GitHub Actions, Org: snomiao, Repo: fbi-proxy, Workflow: release.yml
-      - name: Run semantic-release
+      # Writes CHANGELOG.md and the version, commits them, tags, publishes the
+      # crate to crates.io and writes the GitHub release (.releaserc.json). It
+      # no longer publishes fbi-proxy to npm: the publish job does, as packed.
+      - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: bunx semantic-release
+
+      # The tag is on the release commit @semantic-release/git made on top of
+      # the commit that was built. On a re-run of this job semantic-release
+      # finds main ahead and does nothing, and the tag from the first run
+      # still says what was released.
+      - name: Confirm the release
+        id: released
+        shell: bash
+        env:
+          PLANNED: ${{ needs.plan.outputs.version }}
+        run: |
+          tagged="$(git rev-parse -q --verify "refs/tags/v$PLANNED^{commit}" || true)"
+          parent="$(if [ -n "$tagged" ]; then git rev-parse -q --verify "$tagged^" || true; fi)"
+          if [ -n "$tagged" ] && { [ "$tagged" = "$GITHUB_SHA" ] || [ "$parent" = "$GITHUB_SHA" ]; }; then
+            echo "version=$PLANNED" >> "$GITHUB_OUTPUT"
+            echo "Released v$PLANNED"
+          elif [ -n "$tagged" ] || [ -n "$(git tag --points-at HEAD)" ]; then
+            echo "::error::built v$PLANNED from $GITHUB_SHA, but v$PLANNED is ${tagged:-not a tag} and HEAD is tagged '$(git tag --points-at HEAD | paste -sd' ' -)'"
+            exit 1
+          else
+            # main moved on while this run was building; the newer run releases.
+            echo "::notice::no release from this commit"
+          fi
+
+  publish:
+    needs: [build, release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    # The action waits up to 10 minutes for the registry to serve the
+    # platform builds before it publishes the package users install.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing + provenance
+    steps:
+      # The platform builds first, the package users install last.
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  # The same commands as the smoke test in rust-npm-release.yml; keep the two
+  # in step.
+  verify:
+    needs: [build, publish]
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: fbi-proxy --dev --version
+      smoke-env: |
+        FBI_PROXY_ROUTES=fbi-proxy-smoke-no-such-routes.yaml
+      smoke-extra: |
+        fbip --dev --help => --with-caddy
+        [2] fbi-proxy --dev => Proxy server exited with code 2
+      smoke-node-only: skip
+      smoke-bun-only: |
+        fbi-proxy --dev --version
+        [2] fbi-proxy --dev => Proxy server exited with code 2

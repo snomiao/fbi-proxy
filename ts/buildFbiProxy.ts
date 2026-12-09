@@ -38,8 +38,8 @@ export async function getFbiProxyBinary({
   }
 
   // Installed from npm with the binary for this machine in its own platform
-  // package (fbi-proxy-<os>-<arch>). Absent in a checkout and in releases that
-  // still bundle every binary under ./release, where the lookups below apply.
+  // package (fbi-proxy-<os>-<arch>). Absent in a checkout, and where optional
+  // dependencies were left out; the lookups below apply there.
   const packaged = rebuild
     ? null
     : nativeBinary("fbi-proxy", "fbi-proxy", import.meta.url);
