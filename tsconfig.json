@@ -18,5 +18,8 @@
     "skipLibCheck": true,
     "skipDefaultLibCheck": true,
     "noFallthroughCasesInSwitch": true
-  }
+  },
+  // lab/ holds apps with dependencies of their own (lab/web-code/package.json),
+  // not installed here; they are not part of the package.
+  "exclude": ["node_modules", "lab"]
 }
