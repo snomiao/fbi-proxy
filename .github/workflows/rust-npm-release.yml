@@ -1,0 +1,78 @@
+# Builds the Rust proxy for every platform and packs it the way npm delivers
+# it: one small package per platform, so an install downloads only the binary
+# for its own machine. Then installs that with bun, npm and pnpm on Linux,
+# macOS and Windows (x64 and arm64) and checks that the commands run, print
+# the version, and start the binary from the platform package.
+#
+# It does not publish. release.yml calls it (workflow_call) to build a
+# release at the version semantic-release decided, and then publishes from a
+# job of its own: npm's trusted publisher is set up for release.yml, the
+# workflow a release starts from.
+#
+# The pipeline lives in https://github.com/snomiao/rustify.
+
+name: rust-npm-release
+
+on:
+  pull_request:
+    paths:
+      - "rs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "ts/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/rust-npm-release.yml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without a leading v (default: the version in Cargo.toml)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to build, without a leading v (default: the version in Cargo.toml)"
+        required: false
+        type: string
+      npm_tag:
+        description: "npm dist-tag the release is packed for"
+        required: false
+        default: latest
+        type: string
+      publish:
+        description: "Kept for the shape of rustify's release template; this workflow publishes nothing either way. release.yml publishes."
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    uses: snomiao/rustify/.github/workflows/rust-npm-build.yml@releases/v1
+    with:
+      manifest: Cargo.toml
+      bins: fbi-proxy
+      version: ${{ inputs.version }}
+      npm-tag: ${{ inputs.npm_tag || 'latest' }}
+      js-build: bun install --frozen-lockfile && bun run build:js
+      # The commands stay JavaScript. Without a foreground flag the CLI starts
+      # the macOS setup, so the checks use --dev, which reaches yargs; the
+      # version it prints is the package's own (ts/packageVersion.ts).
+      smoke: fbi-proxy --dev --version
+      # The routes file the proxy is told to read does not exist, so the
+      # proxy, once started, exits with code 2 before it listens, and the CLI
+      # with it. That proves the CLI found the binary in the platform package
+      # and started it: the package holds no other (no ./release, no crate to
+      # build).
+      smoke-env: |
+        FBI_PROXY_ROUTES=fbi-proxy-smoke-no-such-routes.yaml
+      smoke-extra: |
+        fbip --dev --help => --with-caddy
+        [2] fbi-proxy --dev => Proxy server exited with code 2
+      # dist/cli.js runs on bun only (`#!/usr/bin/env bun`, import.meta.dir),
+      # as every release so far: without bun the commands do not start.
+      smoke-node-only: skip
+      smoke-bun-only: |
+        fbi-proxy --dev --version
+        [2] fbi-proxy --dev => Proxy server exited with code 2

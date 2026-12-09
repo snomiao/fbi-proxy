@@ -25,8 +25,6 @@
   },
   "files": [
     "dist",
-    "release",
-    "rs",
     "ts",
     "SKILL.md"
   ],
@@ -104,5 +102,12 @@
   },
   "trustedDependencies": [
     "oxmgr"
-  ]
+  ],
+  "rustify": {
+    "mode": "hybrid",
+    "bins": {},
+    "extra": [
+      "fbi-proxy"
+    ]
+  }
 }

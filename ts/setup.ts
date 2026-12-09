@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import yargs from "yargs";
+import { packageVersion } from "./packageVersion";
 import { getFbiProxyBinary } from "./buildFbiProxy";
 
 const ANCHOR_NAME = "com.snomiao.fbi-proxy";
@@ -49,6 +50,7 @@ export async function runSetup(
       default: false,
       description: "Tear down everything this command set up",
     })
+    .version(packageVersion())
     .help().argv;
 
   if (argv.uninstall) return uninstall();
