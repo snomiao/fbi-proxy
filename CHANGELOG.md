@@ -1,3 +1,35 @@
+# [1.19.0](https://github.com/snomiao/fbi-proxy/compare/v1.18.0...v1.19.0) (2026-12-09)
+
+### Bug Fixes
+
+- **install-port-forward:** wire the rdr-anchor into /etc/pf.conf ([67c0cc2](https://github.com/snomiao/fbi-proxy/commit/67c0cc2da3363641aff2aee9efbb9d50a81b520c))
+- **lab/web-code:** dirty flag, spinner debounce, arrow order ([b7fefa5](https://github.com/snomiao/fbi-proxy/commit/b7fefa593d362e349a9a841f40cdacef2806b521))
+- **lab/web-code:** force C locale for git so branch-not-found is classified on non-English daemons ([961654d](https://github.com/snomiao/fbi-proxy/commit/961654dbe2afa6d6c6cc07ff7f581b314d2ff140))
+- **lab/web-code:** live status crash blocked the editor from opening ([973adc0](https://github.com/snomiao/fbi-proxy/commit/973adc082847882fdd102a8082f773629544a134))
+- **lab/web-code:** live title + correct dirty flag on the create-branch path ([61c50ad](https://github.com/snomiao/fbi-proxy/commit/61c50ad51260d575bf95eb85a3a585048f6d981e))
+- **lab/web-code:** live title spinner never fired (undefined refCount crashed worker) ([7f1dd51](https://github.com/snomiao/fbi-proxy/commit/7f1dd51dc99754a656f8d02d41c0162eaab1c38e))
+- **lab/web-code:** pin launcher cwd + cross-platform run docs ([db5d692](https://github.com/snomiao/fbi-proxy/commit/db5d6921c17ad01afada223f3ea3bda49f0fbe82))
+- **lab/web-code:** supervise child servers so vite death self-heals ([94c0ab0](https://github.com/snomiao/fbi-proxy/commit/94c0ab087e285af947fc37cef4ec736077bee601))
+- **lab/web-code:** use ASCII spinner (- / | \\) in tab title ([3bfc40b](https://github.com/snomiao/fbi-proxy/commit/3bfc40b42579fbb0c31200f2e6c8ed91711bee19))
+- restore apex landing + escape URL text in shell (codex review) ([61146ed](https://github.com/snomiao/fbi-proxy/commit/61146ed34e5e4a7d0e8bffe138e0319983add7f0))
+- ship fbi-proxy one package per platform, and find the proxy binary on macOS ([#14](https://github.com/snomiao/fbi-proxy/issues/14)) ([348230d](https://github.com/snomiao/fbi-proxy/commit/348230dcd268e8f62f6bcc2f915ac85b56e63524))
+- Windows path/env portability for proxy, CLI, and lab ([b16f9bf](https://github.com/snomiao/fbi-proxy/commit/b16f9bffc0961a1998d5cfeae25dde61d0976210))
+
+### Features
+
+- `fbip` short alias for `fbi-proxy` ([#11](https://github.com/snomiao/fbi-proxy/issues/11)) ([65a6214](https://github.com/snomiao/fbi-proxy/commit/65a6214e67c1bd4b4d1450db641e995ec203ebcb))
+- **lab/web-code:** activity spinner in title, settling to dirty/sync marks ([d7ac612](https://github.com/snomiao/fbi-proxy/commit/d7ac61206ce671a342be7e745080b341bf0695e7))
+- **lab/web-code:** add `?ui=wtx` web terminal alongside VS Code ([01f0622](https://github.com/snomiao/fbi-proxy/commit/01f0622d14b6a4662499ac6b7c798548a88f069b))
+- **lab/web-code:** auto-setup provisioned repos (submodules, deps, env) ([521814a](https://github.com/snomiao/fbi-proxy/commit/521814a5a46c58f8d76ccb008f32f0e8b499f4d0))
+- **lab/web-code:** detect duplicate tabs of a repo + jump to the original ([50e5d69](https://github.com/snomiao/fbi-proxy/commit/50e5d69bc9c7a0dda2ca9852b3edd7f6f8f95720))
+- **lab/web-code:** live git status (fs-watch -> SSE) + open-anyway fallback ([9e85536](https://github.com/snomiao/fbi-proxy/commit/9e8553636ad37d69eda15fb19f2e550645f0ad4f))
+- **lab/web-code:** multiplexed live git status (SharedWorker+WS) + sync arrows ([bac5c2c](https://github.com/snomiao/fbi-proxy/commit/bac5c2c070fd8323d19e0c463d0cf09171fab0cc))
+- **lab/web-code:** offer "Create branch" when the remote branch is missing ([d843057](https://github.com/snomiao/fbi-proxy/commit/d843057576a2bed7c8f929056dcc69f9a725d146))
+- **lab/web-code:** run the lab as a managed oxmgr daemon ([7917598](https://github.com/snomiao/fbi-proxy/commit/791759845e7deac4088106f8c0bee38a13b71467))
+- **lab/web-code:** tab title 'branch@repo\\owner - web-code', '!' if dirty ([a515d9a](https://github.com/snomiao/fbi-proxy/commit/a515d9a4385f9c7841132a76f3a58d958b264c3c))
+- **proxy:** serve HTTP/2 (ALPN h2) so many tabs share one connection ([3215feb](https://github.com/snomiao/fbi-proxy/commit/3215feb3c7d38806d2cf57caccb44592ebe90dea))
+- **serve:** tailscale-serve-style `fbi-proxy serve <host> <target>` ([#10](https://github.com/snomiao/fbi-proxy/issues/10)) ([4e1601f](https://github.com/snomiao/fbi-proxy/commit/4e1601f2484743ff83beb733963591faa27de494))
+
 # [1.18.0](https://github.com/snomiao/fbi-proxy/compare/v1.17.0...v1.18.0) (2026-06-01)
 
 ### Features
