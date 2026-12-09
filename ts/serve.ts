@@ -32,6 +32,7 @@ import { lookup } from "node:dns/promises";
 import net from "node:net";
 import path from "node:path";
 import yargs from "yargs";
+import { packageVersion } from "./packageVersion";
 import { defaultConfigDir } from "./adminClient";
 import { caddyNotFoundMessage, resolveCaddyBinary } from "./auth/spawnCaddy";
 
@@ -453,6 +454,7 @@ export async function runServe(rawArgs: string[]): Promise<number> {
     })
     .option("json", { type: "boolean", default: false })
     .strictOptions()
+    .version(packageVersion())
     .help().argv;
 
   const [first, second] = argv._.map(String);

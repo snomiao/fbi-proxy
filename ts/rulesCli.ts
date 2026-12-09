@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
+import { packageVersion } from "./packageVersion";
 import YAML from "yaml";
 import { parseComposeYaml, validateRoute, type RouteConfig } from "./routes";
 import {
@@ -106,6 +107,7 @@ export async function runRulesCli(rawArgs: string[]): Promise<number> {
       default: "table",
       description: "Output format for ps/config",
     })
+    .version(packageVersion())
     .help().argv;
 
   const cmd = String(argv._[0]);

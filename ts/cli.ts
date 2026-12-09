@@ -6,6 +6,7 @@ import hotMemo from "hot-memo";
 import path from "path";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
+import { packageVersion } from "./packageVersion";
 import { getFbiProxyBinary } from "./buildFbiProxy";
 import { $ } from "./dSpawn";
 import {
@@ -133,6 +134,7 @@ const argv = await yargs(hideBin(process.argv))
     description:
       "Terminate TLS in the Rust proxy using a self-signed cert (no Caddy). Browser warning expected (Phase 1 — no system trust install). Use with --port 443 + sudo to serve standard HTTPS.",
   })
+  .version(packageVersion())
   .help().argv;
 
 if (argv.tls && argv["with-caddy"]) {
