@@ -15,9 +15,10 @@ name: Build and Release
 #   publish  npm: the platform builds, then fbi-proxy, as packed by build
 #   verify   install fbi-proxy from npm on every OS and run it
 #
-# Nothing is tagged or published unless build passed. `rehearse` runs plan
-# and build only. If publish or verify fails, "Re-run failed jobs" finishes
-# the same version; publishing a version twice is harmless.
+# Nothing is tagged or published unless build passed. `rehearse` runs plan,
+# build, and release up to semantic-release, which it skips: nothing is tagged
+# or published. If publish or verify fails, "Re-run failed jobs" finishes the
+# same version; publishing a version twice is harmless.
 #
 # The build pipeline lives in https://github.com/snomiao/rustify. npm trusted
 # publishing is configured for this file: https://www.npmjs.com/package/fbi-proxy/settings,
@@ -101,9 +102,11 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version || format('0.0.0-rehearsal.{0}', github.run_number) }}
 
+  # A rehearsal runs this job too, up to the check before semantic-release, so
+  # that what would be released is checked before a merge can release it.
   release:
     needs: [plan, build]
-    if: needs.plan.outputs.version != '' && !inputs.rehearse
+    if: needs.plan.outputs.version != '' || inputs.rehearse
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -129,28 +132,51 @@ jobs:
 
       # The GitHub release carries the binaries that build made and
       # install-tested, under the names it has always given them
-      # (.releaserc.json).
+      # (.releaserc.json). They are downloaded outside the checkout: see the
+      # next step.
       - uses: actions/download-artifact@v4
         with:
           pattern: native-*
-          path: native
+          path: ${{ runner.temp }}/native
 
       - name: Name the binaries as the GitHub release does
+        shell: bash
+        env:
+          NATIVE: ${{ runner.temp }}/native
         run: |
           mkdir -p release
-          cp native/native-linux-x64/fbi-proxy release/fbi-proxy-linux-x64
-          cp native/native-linux-arm64/fbi-proxy release/fbi-proxy-linux-arm64
-          cp native/native-darwin-x64/fbi-proxy release/fbi-proxy-macos-x64
-          cp native/native-darwin-arm64/fbi-proxy release/fbi-proxy-macos-arm64
-          cp native/native-win32-x64/fbi-proxy.exe release/fbi-proxy-windows-x64.exe
-          cp native/native-win32-arm64/fbi-proxy.exe release/fbi-proxy-windows-arm64.exe
+          cp "$NATIVE/native-linux-x64/fbi-proxy" release/fbi-proxy-linux-x64
+          cp "$NATIVE/native-linux-arm64/fbi-proxy" release/fbi-proxy-linux-arm64
+          cp "$NATIVE/native-darwin-x64/fbi-proxy" release/fbi-proxy-macos-x64
+          cp "$NATIVE/native-darwin-arm64/fbi-proxy" release/fbi-proxy-macos-arm64
+          cp "$NATIVE/native-win32-x64/fbi-proxy.exe" release/fbi-proxy-windows-x64.exe
+          cp "$NATIVE/native-win32-arm64/fbi-proxy.exe" release/fbi-proxy-windows-arm64.exe
           chmod +x release/*
           ls -la release
+
+      # semantic-release pushes the release commit and the tag first, then
+      # publishes: the crate, then the GitHub release. semantic-release-cargo
+      # always runs `cargo publish --allow-dirty`, and cargo packs every file
+      # git does not ignore, tracked or not. A file left in the checkout (the
+      # six binaries are 47 MB; crates.io takes 10 MB) would fail the crate
+      # after the tag is pushed, and with it the GitHub release and npm. So
+      # the checkout must hold nothing git does not track or ignore (release/
+      # is ignored).
+      - name: The crate holds only what git tracks
+        shell: bash
+        run: |
+          untracked="$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p')"
+          if [ -n "$untracked" ]; then
+            echo "::error::cargo publish would pack files git does not track: $(echo "$untracked" | paste -sd' ' -)"
+            exit 1
+          fi
+          echo "Nothing in the checkout that git does not track or ignore."
 
       # Writes CHANGELOG.md and the version, commits them, tags, publishes the
       # crate to crates.io and writes the GitHub release (.releaserc.json). It
       # no longer publishes fbi-proxy to npm: the publish job does, as packed.
       - name: Release
+        if: ${{ !inputs.rehearse }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -161,6 +187,7 @@ jobs:
       # finds main ahead and does nothing, and the tag from the first run
       # still says what was released.
       - name: Confirm the release
+        if: ${{ !inputs.rehearse }}
         id: released
         shell: bash
         env:
