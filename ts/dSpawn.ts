@@ -15,7 +15,10 @@ type DRunProc = Promise<{
   process: ChildProcess;
 };
 
-const dSpawn = ({ cwd = process.cwd(), env = process.env as Record<string, string> } = {}) =>
+const dSpawn = ({
+  cwd = process.cwd(),
+  env = process.env as Record<string, string>,
+} = {}) =>
   tsaComposer(
     // slot is un dividable
     (slot: string | { raw: string }) =>
@@ -27,10 +30,11 @@ const dSpawn = ({ cwd = process.cwd(), env = process.env as Record<string, strin
     (...slots): DRunProc => {
       try {
         // TODO: parse slots for quotes
+        // The literal text splits on spaces; an interpolated value stays one
+        // argument, so a path with a space in it (an install under
+        // C:\Users\First Last\) is not torn apart.
         const [bin, ...args] = slots
-          .flatMap((e) => (typeof e === "string" ? e.split(" ") : e.raw))
-          .join(" ")
-          .split(" ")
+          .flatMap((e) => (typeof e === "string" ? e.split(" ") : [e.raw]))
           .filter((e) => e !== "");
         console.log("Running command:", bin, args);
         const p = spawn(bin, args, { env, cwd });
@@ -61,9 +65,11 @@ const dSpawn = ({ cwd = process.cwd(), env = process.env as Record<string, strin
         });
 
         // Main promise that resolves with combined result (also lazy)
-        const mainPromise = Promise.all([outPromise, errPromise, codePromise]).then(
-          ([out, err, code]) => ({ out, err, code }),
-        );
+        const mainPromise = Promise.all([
+          outPromise,
+          errPromise,
+          codePromise,
+        ]).then(([out, err, code]) => ({ out, err, code }));
 
         // Create the proxy object that combines Promise with additional properties
         const result = new Proxy(mainPromise, {
