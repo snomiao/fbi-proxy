@@ -9,6 +9,8 @@ import { hideBin } from "yargs/helpers";
 import { packageVersion } from "./packageVersion";
 import { getFbiProxyBinary } from "./buildFbiProxy";
 import { $ } from "./dSpawn";
+import { onStart } from "../updates.mjs";
+import { PKG, proxyUpdateEnv, runUpgrade } from "./updates";
 import {
   configFromEnv,
   defaultConfigPath,
@@ -45,6 +47,20 @@ const originalCwd = process.cwd();
 {
   const rawArgs = hideBin(process.argv);
   const firstPositional = rawArgs.find((a) => !a.startsWith("-"));
+
+  // `upgrade [--check] [--to <version>]` asks the registry itself and says
+  // what it found, so it is the one command without the notice below.
+  if (firstPositional === "upgrade") {
+    const i = rawArgs.indexOf("upgrade");
+    process.exit(
+      await runUpgrade([...rawArgs.slice(0, i), ...rawArgs.slice(i + 1)]),
+    );
+  }
+
+  // Is there a newer fbi-proxy? Asked at most once a day, in the background,
+  // and told when the command exits: on stderr, at a terminal, for a global
+  // install only. FBI_PROXY_UPDATES=off turns it off; CI has it off.
+  onStart({ pkg: PKG, tool: PKG, from: import.meta.url, level: "notify" });
 
   // `serve <host> <target>` — tailscale-serve-style exposure via a
   // managed Caddy; independent of the Rust proxy.
@@ -163,6 +179,8 @@ const proxyProcess = await hotMemo(async () => {
   const p = $.opt({
     env: {
       ...process.env,
+      // So that the proxy can look for updates while it runs (ts/updates.ts).
+      ...proxyUpdateEnv(),
       FBI_PROXY_PORT,
       ...(argv.tls
         ? {
@@ -264,6 +282,8 @@ async function ensureRootIfTlsNeedsIt(opts: {
   const sudoArgs = [
     `HOME=${home}`,
     `FBI_PROXY_CERT_DIR=${certDir}`,
+    // sudo drops the update switches (FBI_PROXY_UPDATES=off, …) otherwise.
+    ...Object.entries(proxyUpdateEnv()).map(([k, v]) => `${k}=${v}`),
     process.execPath,
     ...process.argv.slice(1),
   ];

@@ -5,6 +5,7 @@ import path from "node:path";
 import yargs from "yargs";
 import { packageVersion } from "./packageVersion";
 import { getFbiProxyBinary } from "./buildFbiProxy";
+import { proxyUpdateEnv } from "./updates";
 
 const ANCHOR_NAME = "com.snomiao.fbi-proxy";
 const ANCHOR_FILE = `/etc/pf.anchors/${ANCHOR_NAME}`;
@@ -91,6 +92,12 @@ export async function runSetup(
       `PATH=${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`,
       "--env",
       `FBI_PROXY_CERT_DIR=${certDir}`,
+      // So that the daemon can look for updates while it runs, and keeps to
+      // the update switches this command was run with (ts/updates.ts).
+      ...Object.entries(proxyUpdateEnv()).flatMap(([k, v]) => [
+        "--env",
+        `${k}=${v}`,
+      ]),
       `${absBinary} --tls --domain ${domain} --port ${port}`,
     ],
     { stdio: "inherit" },
