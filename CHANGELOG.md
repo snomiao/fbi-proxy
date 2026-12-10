@@ -1,3 +1,10 @@
+# [1.20.0](https://github.com/snomiao/fbi-proxy/compare/v1.19.0...v1.20.0) (2026-12-10)
+
+### Features
+
+- update notices in commands and in the running proxy, and `fbi-proxy upgrade` ([640f19a](https://github.com/snomiao/fbi-proxy/commit/640f19a305bba8e5d800c7cd3aba9424f7053393))
+- updates template v2, and a check that `fbi-proxy upgrade --help` installs nothing ([99a09d2](https://github.com/snomiao/fbi-proxy/commit/99a09d25336dd3e1c75f89391c9ceb4d51db40d2))
+
 # [1.19.0](https://github.com/snomiao/fbi-proxy/compare/v1.18.0...v1.19.0) (2026-12-09)
 
 ### Bug Fixes
