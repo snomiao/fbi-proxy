@@ -200,6 +200,69 @@ describe("fbi-proxy upgrade --check", () => {
     expect(r.stderr).toContain("Unknown argument: chek");
     expect(r.status).toBe(1);
   });
+
+  /**
+   * npm's global layout: <prefix>/lib/node_modules/fbi-proxy, its command in
+   * <prefix>/bin, and an npm first on PATH that only writes down its
+   * arguments, so that an install shows instead of happening.
+   */
+  function npmInstall() {
+    const prefix = tmp("fbi-npm-");
+    const root = path.join(prefix, "lib", "node_modules", "fbi-proxy");
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+    fs.copyFileSync(
+      path.join(installed, "dist", "cli.js"),
+      path.join(root, "dist", "cli.js"),
+    );
+    for (const file of ["package.json", "updates.mjs"]) {
+      fs.copyFileSync(path.join(projectRoot, file), path.join(root, file));
+    }
+    fs.mkdirSync(path.join(prefix, "bin"));
+    fs.symlinkSync(
+      path.join(root, "dist", "cli.js"),
+      path.join(prefix, "bin", "fbi-proxy"),
+    );
+    const fakes = path.join(prefix, "fakes");
+    fs.mkdirSync(fakes);
+    const log = path.join(prefix, "npm-was-asked");
+    fs.writeFileSync(
+      path.join(fakes, "npm"),
+      `#!/bin/sh\necho "$@" >> '${log}'\n`,
+    );
+    fs.chmodSync(path.join(fakes, "npm"), 0o755);
+    const env = (cache: string) =>
+      userEnv(cache, { PATH: `${fakes}${path.delimiter}${process.env.PATH}` });
+    return { cli: path.join(root, "dist", "cli.js"), log, env };
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "--help prints the usage, exits 0 and installs nothing",
+    async () => {
+      const npm = npmInstall();
+      const r = await run(
+        [npm.cli, "upgrade", "--help"],
+        npm.env(tmp("fbi-cache-")),
+      );
+      expect(r.stdout).toContain(
+        "fbi-proxy upgrade [--check] [--to <version>]",
+      );
+      expect(r.status).toBe(0);
+      expect(fs.existsSync(npm.log)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "installs with the package manager that installed it (here, a stand-in npm)",
+    async () => {
+      const npm = npmInstall();
+      const r = await run([npm.cli, "upgrade"], npm.env(tmp("fbi-cache-")));
+      expect(r.stderr).toContain("Running: npm install -g fbi-proxy@latest");
+      expect(r.status).toBe(0);
+      expect(fs.readFileSync(npm.log, "utf8")).toBe(
+        "install -g fbi-proxy@latest\n",
+      );
+    },
+  );
 });
 
 describe("the check a command starts", () => {
@@ -240,16 +303,48 @@ describe("the running proxy", () => {
     for (const child of children) child.kill("SIGTERM");
   });
 
-  /** The proxy binary, installed in its platform package beside `installed`. */
-  function installedProxy(): string {
-    const bin = path.join(globalModules, `fbi-proxy-${platformKey}`, "bin");
-    const file = path.join(bin, `fbi-proxy${exe}`);
-    if (!fs.existsSync(file)) {
-      fs.mkdirSync(bin, { recursive: true });
-      fs.copyFileSync(builtProxy, file);
-      fs.chmodSync(file, 0o755);
-    }
-    return file;
+  /** The version the binary was built as, which a release stamps with the package's. */
+  const binaryVersion = /^version = "([^"]+)"/m.exec(
+    fs.readFileSync(path.join(projectRoot, "Cargo.toml"), "utf8"),
+  )![1];
+
+  /**
+   * An install as bun lays it out: fbi-proxy at `packageVersion` (by default
+   * the binary's, as in a release), and beside it the platform package with
+   * the binary just built.
+   */
+  function proxyInstall(packageVersion = binaryVersion) {
+    const modules = path.join(
+      tmp("fbi-proxy-global-"),
+      "install",
+      "global",
+      "node_modules",
+    );
+    const root = path.join(modules, "fbi-proxy");
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "fbi-proxy", version: packageVersion }),
+    );
+    fs.copyFileSync(
+      path.join(projectRoot, "updates.mjs"),
+      path.join(root, "updates.mjs"),
+    );
+    const bin = path.join(modules, `fbi-proxy-${platformKey}`, "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const binary = path.join(bin, `fbi-proxy${exe}`);
+    fs.copyFileSync(builtProxy, binary);
+    fs.chmodSync(binary, 0o755);
+    return { root, binary };
+  }
+
+  function seedState(cache: string, lines: string) {
+    const now = String(Date.now());
+    fs.mkdirSync(path.dirname(stateFile(cache)), { recursive: true });
+    fs.writeFileSync(
+      stateFile(cache),
+      `attempted=${now}\nchecked=${now}\n${lines}`,
+    );
   }
 
   async function startProxy(
@@ -279,33 +374,47 @@ describe("the running proxy", () => {
 
   it("logs the notice the last check left", async () => {
     const cache = tmp("fbi-cache-");
-    const now = String(Date.now());
-    fs.mkdirSync(path.dirname(stateFile(cache)), { recursive: true });
-    fs.writeFileSync(
-      stateFile(cache),
-      `attempted=${now}\nchecked=${now}\nlatest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n`,
-    );
+    seedState(cache, "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n");
+    const { root, binary } = proxyInstall();
     const { child, out } = await startProxy(
-      installedProxy(),
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: installed }),
+      binary,
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
     );
     await waitFor("the notice", () =>
       out.stderr.includes("(FBI_PROXY_UPDATES=off"),
     );
-    expect(out.stderr).toMatch(
-      /^\[update\] fbi-proxy 9\.9\.9 is available \(this is [^)]+\)\. Update: bun add -g fbi-proxy@latest$/m,
+    expect(out.stderr).toBe(
+      `[update] fbi-proxy 9.9.9 is available (this is ${binaryVersion}). Update: bun add -g fbi-proxy@latest\n` +
+        "[update] (FBI_PROXY_UPDATES=off turns these notices off.)\n",
+    );
+    child.kill("SIGTERM");
+  });
+
+  // The package was updated on disk (`fbi-proxy upgrade`, `bun add -g`)
+  // while this proxy kept running the version it started with.
+  it("says a newer version on disk runs from the next start", async () => {
+    const cache = tmp("fbi-cache-");
+    seedState(cache, "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n");
+    const { root, binary } = proxyInstall("9.9.9");
+    const { child, out } = await startProxy(
+      binary,
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
+    );
+    await waitFor("the notice", () =>
+      out.stderr.includes("(FBI_PROXY_UPDATES=off"),
     );
     expect(out.stderr).toContain(
-      "[update] (FBI_PROXY_UPDATES=off turns these notices off.)",
+      `[update] fbi-proxy 9.9.9 is installed; it runs from the next start (this is ${binaryVersion}).\n`,
     );
     child.kill("SIGTERM");
   });
 
   it("starts the day's check when one is due", async () => {
     const cache = tmp("fbi-cache-");
+    const { root, binary } = proxyInstall();
     const { child } = await startProxy(
-      installedProxy(),
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: installed }),
+      binary,
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
     );
     await waitFor("the check", () => readState(cache).latest === "9.9.9");
     expect(readState(cache).command).toBe("bun add -g fbi-proxy@latest");
@@ -314,9 +423,10 @@ describe("the running proxy", () => {
 
   it("is off in CI", async () => {
     const cache = tmp("fbi-cache-");
+    const { root, binary } = proxyInstall();
     const { child, out } = await startProxy(
-      installedProxy(),
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: installed, CI: "true" }),
+      binary,
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root, CI: "true" }),
     );
     await new Promise((r) => setTimeout(r, 1500));
     expect(fs.existsSync(path.join(cache, "fbi-proxy"))).toBe(false);
@@ -326,9 +436,10 @@ describe("the running proxy", () => {
 
   it("does nothing for a build that is not installed", async () => {
     const cache = tmp("fbi-cache-");
+    const { root } = proxyInstall();
     const { child, out } = await startProxy(
       builtProxy,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: installed }),
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
     );
     await new Promise((r) => setTimeout(r, 1500));
     expect(fs.existsSync(path.join(cache, "fbi-proxy"))).toBe(false);
