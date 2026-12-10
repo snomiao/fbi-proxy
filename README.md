@@ -176,6 +176,29 @@ Both can use `:443` at the same time because they bind different addresses:
 - Keep the default `--bind 127.0.0.1`. With `0.0.0.0`, Caddy is also exposed on the LAN, and if tailscale serve is off, tailnet peers hitting `100.x:443` reach Caddy with a `*.fbi.com` cert that doesn't match.
 - The hostnames don't cross over. `*.fbi.com` resolves to each peer's own loopback, so share things on the tailnet with tailscale serve pointed straight at the port (`tailscale serve --set-path /app http://127.0.0.1:3000`). Chaining tailscale serve → the host-routed Rust proxy doesn't work, because the upstream sees `Host: <machine>.ts.net`, which matches no route.
 
+## Updates
+
+A global install (bun, npm or pnpm) asks the npm registry about a newer fbi-proxy at most once a day, in the background, and says so:
+
+- **Commands** print a notice on stderr when they exit, only at a terminal:
+
+  ```
+  fbi-proxy 1.20.0 is available (this is 1.19.0). Update: bun add -g fbi-proxy@latest
+  (FBI_PROXY_UPDATES=off turns these notices off.)
+  ```
+
+- **The running proxy** (the daemon `fbi-proxy setup` registers, or a foreground run) checks once a day too, and writes each new notice once to its log, with `[update]` in front (`oxmgr logs fbi-proxy` for the daemon). It never restarts by itself, because the services behind it would go down with it.
+
+`fbi-proxy upgrade [--check] [--to <version>]` installs the latest version with the package manager that installed it. `--check` only reports, and `--to` takes a version or a dist-tag. A running proxy keeps its version until it restarts (`oxmgr restart fbi-proxy`).
+
+- `FBI_PROXY_UPDATES=off|notify|auto` picks what happens. The default is `notify`. `auto` also installs the update in the background, and it runs from the proxy's next start.
+- `FBI_PROXY_NO_UPDATE_NOTIFIER=1` or `NO_UPDATE_NOTIFIER=1` turns it all off.
+- The daemon takes these from the environment `fbi-proxy setup` ran in.
+- It is off in CI, and when `NODE_ENV=test`.
+- A copy that isn't a global install (npx, bunx, a project's dependency, a checkout) gets no notice, and `upgrade` leaves it alone.
+
+It follows [rustify's update standard](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+
 ## Using with Caddy (Optional)
 
 FBI-Proxy focuses on the core proxy functionality. For HTTPS and advanced routing, you can use Caddy as a reverse proxy:

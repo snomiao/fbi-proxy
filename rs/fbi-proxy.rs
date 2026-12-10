@@ -25,6 +25,10 @@ use tokio::time::timeout;
 use tokio::io::copy_bidirectional;
 use tokio_tungstenite::connect_async;
 
+// Copied from a template; the proxy uses only `poll` of it.
+#[allow(dead_code)]
+mod update_check;
+
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
 
@@ -1304,6 +1308,8 @@ pub async fn start_proxy_server(
 
     info!("Features: HTTP proxying + WebSocket forwarding + Port encoding + Domain filtering");
 
+    spawn_update_watch();
+
     loop {
         let (stream, _) = listener.accept().await?;
         let proxy = proxy.clone();
@@ -1348,6 +1354,61 @@ pub async fn start_proxy_server(
             }
         });
     }
+}
+
+/// How often the running proxy looks at what the last update check found.
+/// The check itself, a request to the npm registry, runs at most once a day.
+const UPDATE_POLL_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// While the proxy runs it looks for a newer fbi-proxy (README "Updates") and
+/// logs each new notice once, on stderr with its other messages. It only
+/// tells: installing or restarting by itself would cut off the services
+/// behind it.
+fn spawn_update_watch() {
+    let Some(root) = installed_package_root() else {
+        return;
+    };
+    let watch = move || {
+        use std::io::Write;
+        let config = update_check::Config {
+            tool: "fbi-proxy",
+            package: "fbi-proxy",
+            current: env!("CARGO_PKG_VERSION"),
+            root: Some(root),
+            level: update_check::Level::Notify,
+            interval: update_check::DAY,
+        };
+        let mut last = String::new();
+        loop {
+            if let Some(text) = update_check::poll(&config) {
+                if text != last {
+                    let mut err = std::io::stderr().lock();
+                    for line in text.lines() {
+                        let _ = writeln!(err, "[update] {line}");
+                    }
+                    last = text;
+                }
+            }
+            std::thread::sleep(UPDATE_POLL_EVERY);
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("update-check".into()).spawn(watch) {
+        warn!("[update] could not start the update check: {}", e);
+    }
+}
+
+/// The npm package this proxy was installed with. The binary sits in a
+/// package of its own (one per platform), so the CLI that starts it, or the
+/// daemon `fbi-proxy setup` registers, names the package in
+/// FBI_PROXY_PACKAGE_ROOT (ts/updates.ts). Only for a binary that is itself
+/// installed, inside node_modules: a build of a checkout, the Docker image or
+/// `cargo install` is not that package's version.
+fn installed_package_root() -> Option<std::path::PathBuf> {
+    let root = std::path::PathBuf::from(std::env::var_os("FBI_PROXY_PACKAGE_ROOT")?);
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let installed = exe.to_string_lossy().replace('\\', "/").contains("/node_modules/");
+    (installed && root.join("package.json").is_file()).then_some(root)
 }
 
 fn main() {
