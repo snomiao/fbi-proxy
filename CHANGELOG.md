@@ -1,3 +1,10 @@
+## [1.20.1](https://github.com/snomiao/fbi-proxy/compare/v1.20.0...v1.20.1) (2026-12-11)
+
+### Bug Fixes
+
+- take the updates template v3 ([e5567b7](https://github.com/snomiao/fbi-proxy/commit/e5567b71bec884003d4d1a7f2b796c31e0b35db5)), closes [#98](https://github.com/snomiao/fbi-proxy/issues/98) [#99](https://github.com/snomiao/fbi-proxy/issues/99)
+- take the updates template v4 ([c2770bb](https://github.com/snomiao/fbi-proxy/commit/c2770bb9ab8bcf04a36131409c449578c2863fc6)), closes [#100](https://github.com/snomiao/fbi-proxy/issues/100)
+
 # [1.20.0](https://github.com/snomiao/fbi-proxy/compare/v1.19.0...v1.20.0) (2026-12-10)
 
 ### Features
