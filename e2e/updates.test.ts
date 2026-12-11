@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import getPort from "get-port";
 import { proxyUpdateEnv } from "../ts/updates";
+import { stateFile as updatesStateFile } from "../updates.mjs";
 
 /**
  * Updates (README "Updates"), against a registry of our own on 127.0.0.1
@@ -112,21 +113,39 @@ function userEnv(cache: string, extra: Record<string, string> = {}) {
     "FBI_PROXY_UPDATES",
     "FBI_PROXY_NO_UPDATE_NOTIFIER",
     "FBI_PROXY_PACKAGE_ROOT",
+    "SUDO_USER",
   ]) {
     delete env[name];
   }
   return { ...env, ...extra };
 }
 
-function stateFile(cache: string): string {
-  return path.join(cache, "fbi-proxy", "update-check.txt");
+/** The state of the copy at `root`: each copy keeps its own. */
+function stateFile(cache: string, root: string): string {
+  return updatesStateFile(
+    "fbi-proxy",
+    { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache },
+    process.platform,
+    root,
+  );
 }
 
-function readState(cache: string): Record<string, string> {
+/** Every state file in `cache`, of any copy. */
+function stateFiles(cache: string): string[] {
+  try {
+    return fs
+      .readdirSync(path.join(cache, "fbi-proxy"))
+      .filter((name) => name.startsWith("update-check"));
+  } catch {
+    return [];
+  }
+}
+
+function readState(cache: string, root: string): Record<string, string> {
   try {
     return Object.fromEntries(
       fs
-        .readFileSync(stateFile(cache), "utf8")
+        .readFileSync(stateFile(cache, root), "utf8")
         .split("\n")
         .filter((line) => line.includes("="))
         .map((line) => [
@@ -274,26 +293,26 @@ describe("the check a command starts", () => {
     expect(r.stdout).toBe(`${version}\n`);
     await waitFor(
       "the background check",
-      () => readState(cache).latest === "9.9.9",
+      () => readState(cache, installed).latest === "9.9.9",
     );
-    const state = readState(cache);
+    const state = readState(cache, installed);
     expect(state.command).toBe("bun add -g fbi-proxy@latest");
 
     await run([cli(), "--dev", "--version"], userEnv(cache));
     await new Promise((r) => setTimeout(r, 500));
-    expect(readState(cache).attempted).toBe(state.attempted);
+    expect(readState(cache, installed).attempted).toBe(state.attempted);
   });
 
-  it("is off in CI: no state file, nothing printed", async () => {
+  it.each([
+    ["in CI", { CI: "true" }],
+    ["under sudo", { SUDO_USER: "someone" }],
+  ])("is off %s: no state file, nothing printed", async (_, extra) => {
     const cache = tmp("fbi-cache-");
-    const r = await run(
-      [cli(), "--dev", "--version"],
-      userEnv(cache, { CI: "true" }),
-    );
+    const r = await run([cli(), "--dev", "--version"], userEnv(cache, extra));
     expect(r.stdout).toBe(`${version}\n`);
     expect(r.stderr).toBe("");
     await new Promise((r) => setTimeout(r, 1000));
-    expect(fs.existsSync(path.join(cache, "fbi-proxy"))).toBe(false);
+    expect(stateFiles(cache)).toEqual([]);
   });
 });
 
@@ -338,12 +357,17 @@ describe("the running proxy", () => {
     return { root, binary };
   }
 
-  function seedState(cache: string, lines: string) {
-    const now = String(Date.now());
-    fs.mkdirSync(path.dirname(stateFile(cache)), { recursive: true });
+  /** The state of the copy at `root`, as a check at `at` (ms) left it. */
+  function seedState(
+    cache: string,
+    root: string,
+    lines: string,
+    at = Date.now(),
+  ) {
+    fs.mkdirSync(path.dirname(stateFile(cache, root)), { recursive: true });
     fs.writeFileSync(
-      stateFile(cache),
-      `attempted=${now}\nchecked=${now}\n${lines}`,
+      stateFile(cache, root),
+      `attempted=${at}\nchecked=${at}\n${lines}`,
     );
   }
 
@@ -374,8 +398,12 @@ describe("the running proxy", () => {
 
   it("logs the notice the last check left", async () => {
     const cache = tmp("fbi-cache-");
-    seedState(cache, "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n");
     const { root, binary } = proxyInstall();
+    seedState(
+      cache,
+      root,
+      "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+    );
     const { child, out } = await startProxy(
       binary,
       userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
@@ -394,8 +422,12 @@ describe("the running proxy", () => {
   // while this proxy kept running the version it started with.
   it("says a newer version on disk runs from the next start", async () => {
     const cache = tmp("fbi-cache-");
-    seedState(cache, "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n");
     const { root, binary } = proxyInstall("9.9.9");
+    seedState(
+      cache,
+      root,
+      "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+    );
     const { child, out } = await startProxy(
       binary,
       userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
@@ -416,12 +448,12 @@ describe("the running proxy", () => {
       binary,
       userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
     );
-    await waitFor("the check", () => readState(cache).latest === "9.9.9");
-    expect(readState(cache).command).toBe("bun add -g fbi-proxy@latest");
+    await waitFor("the check", () => readState(cache, root).latest === "9.9.9");
+    expect(readState(cache, root).command).toBe("bun add -g fbi-proxy@latest");
     child.kill("SIGTERM");
   });
 
-  it("is off in CI", async () => {
+  it("is off in CI: no state file, nothing logged", async () => {
     const cache = tmp("fbi-cache-");
     const { root, binary } = proxyInstall();
     const { child, out } = await startProxy(
@@ -429,8 +461,31 @@ describe("the running proxy", () => {
       userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root, CI: "true" }),
     );
     await new Promise((r) => setTimeout(r, 1500));
-    expect(fs.existsSync(path.join(cache, "fbi-proxy"))).toBe(false);
+    expect(stateFiles(cache)).toEqual([]);
     expect(out.stderr).not.toContain("[update]");
+    child.kill("SIGTERM");
+  });
+
+  // `--tls` on port 443 relaunches the CLI, and with it the proxy, with sudo.
+  it("is off under sudo: no notice logged, no check started", async () => {
+    const cache = tmp("fbi-cache-");
+    const { root, binary } = proxyInstall();
+    // A notice to give, and a check that would be due (the last was two days ago).
+    seedState(
+      cache,
+      root,
+      "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+      Date.now() - 2 * 24 * 60 * 60 * 1000,
+    );
+    const before = fs.readFileSync(stateFile(cache, root), "utf8");
+    const { child, out } = await startProxy(
+      binary,
+      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root, SUDO_USER: "someone" }),
+    );
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(out.stderr).not.toContain("[update]");
+    expect(fs.readFileSync(stateFile(cache, root), "utf8")).toBe(before);
+    expect(stateFiles(cache)).toEqual([path.basename(stateFile(cache, root))]);
     child.kill("SIGTERM");
   });
 
@@ -442,14 +497,14 @@ describe("the running proxy", () => {
       userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
     );
     await new Promise((r) => setTimeout(r, 1500));
-    expect(fs.existsSync(path.join(cache, "fbi-proxy"))).toBe(false);
+    expect(stateFiles(cache)).toEqual([]);
     expect(out.stderr).not.toContain("[update]");
     child.kill("SIGTERM");
   });
 });
 
-// What the CLI hands the proxy, directly, through sudo, and in the daemon
-// `fbi-proxy setup` registers (sudo and oxmgr pass on nothing else).
+// What the CLI hands the proxy, directly and in the daemon `fbi-proxy setup`
+// registers (oxmgr passes on nothing else).
 describe("proxyUpdateEnv", () => {
   it("names the package and passes on the user's update switches", () => {
     const env = proxyUpdateEnv(

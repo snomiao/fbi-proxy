@@ -44,7 +44,11 @@ export async function runUpgrade(args: string[]): Promise<number> {
   return upgrade({ pkg: PKG, tool: PKG, current, root, args });
 }
 
-/** The variables update checks go by, which sudo and a daemon do not pass on. */
+/**
+ * The variables update checks go by, which the daemon `setup` registers
+ * would not get otherwise. (Under sudo there are no checks: updates.mjs and
+ * update_check.rs turn them off when SUDO_USER is set.)
+ */
 const UPDATE_ENV = [
   "FBI_PROXY_UPDATES",
   "FBI_PROXY_NO_UPDATE_NOTIFIER",

@@ -282,8 +282,6 @@ async function ensureRootIfTlsNeedsIt(opts: {
   const sudoArgs = [
     `HOME=${home}`,
     `FBI_PROXY_CERT_DIR=${certDir}`,
-    // sudo drops the update switches (FBI_PROXY_UPDATES=off, …) otherwise.
-    ...Object.entries(proxyUpdateEnv()).map(([k, v]) => `${k}=${v}`),
     process.execPath,
     ...process.argv.slice(1),
   ];

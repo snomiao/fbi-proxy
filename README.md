@@ -187,15 +187,16 @@ A global install (bun, npm or pnpm) asks the npm registry about a newer fbi-prox
   (FBI_PROXY_UPDATES=off turns these notices off.)
   ```
 
-- **The running proxy** (the daemon `fbi-proxy setup` registers, or a foreground run) checks once a day too, and writes each new notice once to its log, with `[update]` in front (`oxmgr logs fbi-proxy` for the daemon). It never restarts by itself, because the services behind it would go down with it.
+- **The running proxy** (the daemon `fbi-proxy setup` registers, or a foreground run) checks once a day too, and writes each new notice once to its log, with `[update]` in front (`oxmgr logs fbi-proxy` for the daemon). It never restarts by itself, because the services behind it would go down with it. A proxy started with sudo, such as `--tls` on port 443, has no checks and logs no notices: under sudo, root would write into your cache.
 
 `fbi-proxy upgrade [--check] [--to <version>]` installs the latest version with the package manager that installed it. `--check` only reports, and `--to` takes a version or a dist-tag. A running proxy keeps its version until it restarts (`oxmgr restart fbi-proxy`).
 
 - `FBI_PROXY_UPDATES=off|notify|auto` picks what happens. The default is `notify`. `auto` also installs the update in the background, and it runs from the proxy's next start.
 - `FBI_PROXY_NO_UPDATE_NOTIFIER=1` or `NO_UPDATE_NOTIFIER=1` turns it all off.
 - The daemon takes these from the environment `fbi-proxy setup` ran in.
-- It is off in CI, and when `NODE_ENV=test`.
+- It is off in CI, under sudo, and when `NODE_ENV=test`.
 - A copy that isn't a global install (npx, bunx, a project's dependency, a checkout) gets no notice, and `upgrade` leaves it alone.
+- The background check and any install run in fbi-proxy's cache directory, with only the variables they need (paths, npm, bun and pnpm settings, proxies). A project's `.env` and your tokens never reach them.
 
 It follows [rustify's update standard](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
