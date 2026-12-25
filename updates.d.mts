@@ -1,4 +1,4 @@
-// rustify updates template v6: types for updates.mjs. Copy beside it as
+// rustify updates template v8: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
@@ -12,22 +12,29 @@ export const DAY: number;
 
 export function envName(tool: string): string;
 export function inCI(env?: Env): boolean;
-export function level(tool: string, fallback?: Level, env?: Env): Level;
+/** The level this run works at. <TOOL>_UPDATES=auto does not count when a .env file of the starting directory assigns that name. */
+export function level(
+  tool: string,
+  fallback?: Level,
+  env?: Env,
+  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
+): Level;
 /** Whether a command line (without the program) is `upgrade`, as the JavaScript reads it (a leading `--` dropped). */
 export function isUpgrade(args: string[]): boolean;
-/** Whether the variable `name` reaches the background check and the package manager. */
+/** Whether the variable `name` reaches the background check and the package manager, whatever the user's npm configuration names. */
 export function passes(name: string): boolean;
 /** Whether the variable `name` can decide where an update comes from, what installs it, or where it goes. */
 export function steers(name: string): boolean;
 /** PATH without relative entries and a project's node_modules/.bin. */
 export function ownPath(value: string, platform?: string): string;
 /**
- * `env` with only the user's own values for what steers an update, not those of a .env file in
- * the current directory. When `blocked` says why the two cannot be told apart, check and install nothing.
+ * `env` with only the user's own values for what steers an update and for what their npm
+ * configuration names. When one of them is also assigned by a .env file of the starting
+ * directory, `blocked` says so: check and install nothing.
  */
 export function updateEnv(
   env?: Env,
-  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null; beside?: boolean },
+  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
 ): { env: Env; blocked: string | null };
 /**
  * Marks in `env` (process.env) which variables are not the user's own, and returns it: the
@@ -38,8 +45,11 @@ export function markEnv(
   env?: Env,
   options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
 ): Env;
-/** `env` with only the variables that pass, and `ownPath` for PATH. */
-export function childEnv(env?: Env): Record<string, string>;
+/**
+ * `env` with only the variables that pass, and `ownPath` for PATH (which is `PATH` on Windows too).
+ * Unless `install` is false, also those the user's own npm configuration names as ${NAME}.
+ */
+export function childEnv(env?: Env, options?: { install?: boolean; platform?: string }): Record<string, string>;
 
 /** A short id for the copy at `root` (FNV-1a of its real path), the same as update_check.rs's `copy_id`. */
 export function copyId(root: string, platform?: string): string;

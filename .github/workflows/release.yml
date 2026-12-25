@@ -210,7 +210,7 @@ jobs:
     needs: [build, release]
     if: needs.release.outputs.version != ''
     runs-on: ubuntu-latest
-    # The action waits up to 10 minutes for the registry to serve the
+    # The action waits up to 15 minutes for the registry to serve the
     # platform builds before it publishes the package users install.
     timeout-minutes: 20
     permissions:

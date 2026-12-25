@@ -191,13 +191,13 @@ A global install (bun, npm or pnpm) asks the npm registry about a newer fbi-prox
 
 `fbi-proxy upgrade [--check] [--to <version>]` installs the latest version with the package manager that installed it. `--check` only reports, and `--to` takes a version or a dist-tag. A running proxy keeps its version until it restarts (`oxmgr restart fbi-proxy`).
 
-- `FBI_PROXY_UPDATES=off|notify|auto` picks what happens. The default is `notify`. `auto` also installs the update in the background, and it runs from the proxy's next start.
+- `FBI_PROXY_UPDATES=off|notify|auto` picks what happens. The default is `notify`. `auto` also installs the update in the background, and it runs from the proxy's next start. Set it in your shell: an `auto` in a `.env` file does not count, and fbi-proxy says so once. A `.env` can only turn updates down or off.
 - `FBI_PROXY_NO_UPDATE_NOTIFIER=1` or `NO_UPDATE_NOTIFIER=1` turns it all off.
 - The daemon takes these, your npm registry and `XDG_CACHE_HOME` from the environment `fbi-proxy setup` ran in, and no update settings from the one oxmgr was started in. After an update from 1.20.1 or earlier, run `fbi-proxy setup` once more: until then the daemon does not look for updates, and its log says so.
 - It is off in CI, under sudo, and when `NODE_ENV=test`.
 - A copy that isn't a global install (npx, bunx, a project's dependency, a checkout) gets no notice, and `upgrade` leaves it alone.
-- The background check and any install run in fbi-proxy's cache directory, with only the variables they need (paths, npm, bun and pnpm settings, proxies). Your tokens never reach them.
-- The directory you run fbi-proxy in never decides where an update comes from, what installs it or where it goes: a `.env` or `.npmrc` there does not count, for the commands, the proxy and the daemon alike. Where its settings cannot be told from yours (a `.env` on macOS and Windows that names your registry, proxy, `PATH` or the like, or npm running fbi-proxy in a project with a `.npmrc`), nothing is checked or installed, and `fbi-proxy upgrade` says to run it from another directory. A daemon set up there does not look for updates until `fbi-proxy setup` runs elsewhere, and `setup` says so.
+- The background check and any install run in fbi-proxy's cache directory, with only the variables they need (paths, npm, bun and pnpm settings, proxies). An install also gets the variables that your own npm configuration names, such as `${NPM_TOKEN}` in `~/.npmrc` (one that the daemon starts does not). No other token reaches them.
+- The directory you run fbi-proxy in never decides where an update comes from, what installs it or where it goes: a `.env` or `.npmrc` there does not count, for the commands, the proxy and the daemon alike. Where its settings cannot be told from yours (a `.env` that names a registry, proxy, `PATH` or the like that you have set too, or npm running fbi-proxy in a project whose `.npmrc` sets such a thing), nothing is checked or installed, and `fbi-proxy upgrade` says to run it from another directory. A daemon set up there does not look for updates until `fbi-proxy setup` runs elsewhere, and `setup` says so.
 
 It follows [rustify's update standard](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
