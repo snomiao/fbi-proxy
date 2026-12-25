@@ -5,7 +5,7 @@ import path from "node:path";
 import yargs from "yargs";
 import { packageVersion } from "./packageVersion";
 import { getFbiProxyBinary } from "./buildFbiProxy";
-import { proxyUpdateEnv } from "./updates";
+import { daemonBlocked, daemonEnv } from "./updates";
 
 const ANCHOR_NAME = "com.snomiao.fbi-proxy";
 const ANCHOR_FILE = `/etc/pf.anchors/${ANCHOR_NAME}`;
@@ -74,6 +74,13 @@ export async function runSetup(
     path.join(home, ".config/fbi-proxy/certs");
   const certPath = path.join(certDir, `${domain}.pem`);
 
+  const blocked = daemonBlocked();
+  if (blocked) {
+    console.log(
+      `[setup] the daemon will not look for updates: ${blocked}. Run \`fbi-proxy setup\` again from another directory to change that.`,
+    );
+  }
+
   // 1. Reinstall oxmgr daemon (idempotent — delete is best-effort)
   spawnSync("oxmgr", ["delete", OXMGR_NAME], { stdio: "ignore" });
   const startResult = spawnSync(
@@ -86,18 +93,15 @@ export async function runSetup(
       "always",
       "--cwd",
       path.dirname(absBinary),
-      "--env",
-      `HOME=${home}`,
-      "--env",
-      `PATH=${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`,
-      "--env",
-      `FBI_PROXY_CERT_DIR=${certDir}`,
-      // So that the daemon can look for updates while it runs, and keeps to
-      // the update switches this command was run with (ts/updates.ts).
-      ...Object.entries(proxyUpdateEnv()).flatMap(([k, v]) => [
-        "--env",
-        `${k}=${v}`,
-      ]),
+      // With what the daemon needs to look for updates while it runs, and the
+      // update switches this command was run with (ts/updates.ts).
+      ...Object.entries(
+        daemonEnv({
+          HOME: home,
+          PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+          FBI_PROXY_CERT_DIR: certDir,
+        }),
+      ).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
       `${absBinary} --tls --domain ${domain} --port ${port}`,
     ],
     { stdio: "inherit" },

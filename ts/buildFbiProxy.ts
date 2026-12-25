@@ -4,6 +4,7 @@ import path from "path";
 import { getFbiProxyFilename } from "./getProxyFilename";
 import { nativeBinary } from "./nativeBinary";
 import { $ } from "./dSpawn";
+import { installLabel, packageRoot } from "../updates.mjs";
 
 if (import.meta.main) {
   await getFbiProxyBinary();
@@ -17,9 +18,16 @@ export async function getFbiProxyBinary({
   const binaryName = getFbiProxyFilename();
   const binarySuffix = isWin ? ".exe" : "";
 
+  // This package's own directory: the checkout, or where it is installed.
+  const root = packageRoot(import.meta.url, "fbi-proxy") ?? process.cwd();
+
   // Check for local build in original working directory first
   // This allows users to run `bunx fbi-proxy` from their local repo and use their own build
-  if (!rebuild && originalCwd) {
+  // Only for bunx and the like, which run what the directory holds anyway. An
+  // installed fbi-proxy runs its own binary wherever it is started, and a
+  // checkout its own build (below).
+  const oneOff = ["bunx", "npx", "pnpm dlx"].includes(installLabel(root));
+  if (!rebuild && originalCwd && oneOff) {
     const localBuilt = path.join(
       originalCwd,
       `target/release/fbi-proxy${binarySuffix}`,
@@ -48,8 +56,8 @@ export async function getFbiProxyBinary({
     return packaged;
   }
 
-  const release = "./release/" + binaryName;
-  const built = `./target/release/fbi-proxy${binarySuffix}`;
+  const release = path.join(root, "release", binaryName);
+  const built = path.join(root, `target/release/fbi-proxy${binarySuffix}`);
 
   // return built if exists
   if (!rebuild && existsSync(built)) {
@@ -66,7 +74,7 @@ export async function getFbiProxyBinary({
   }
 
   // build and return built target
-  await $`cargo build --release --bin fbi-proxy`;
+  await $.cwd(root)`cargo build --release --bin fbi-proxy`;
   if (existsSync(built)) {
     // Ensure the binary has execute permissions
     await chmod(built, 0o755).catch(() => {}); // Ignore errors if we can't change permissions

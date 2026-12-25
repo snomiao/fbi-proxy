@@ -351,6 +351,10 @@ describe("the running proxy", () => {
     );
     const bin = path.join(modules, `fbi-proxy-${platformKey}`, "bin");
     fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(modules, `fbi-proxy-${platformKey}`, "package.json"),
+      JSON.stringify({ name: "fbi-proxy", version: packageVersion }),
+    );
     const binary = path.join(bin, `fbi-proxy${exe}`);
     fs.copyFileSync(builtProxy, binary);
     fs.chmodSync(binary, 0o755);
@@ -406,7 +410,10 @@ describe("the running proxy", () => {
     );
     const { child, out } = await startProxy(
       binary,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+      }),
     );
     await waitFor("the notice", () =>
       out.stderr.includes("(FBI_PROXY_UPDATES=off"),
@@ -430,7 +437,10 @@ describe("the running proxy", () => {
     );
     const { child, out } = await startProxy(
       binary,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+      }),
     );
     await waitFor("the notice", () =>
       out.stderr.includes("(FBI_PROXY_UPDATES=off"),
@@ -446,7 +456,10 @@ describe("the running proxy", () => {
     const { root, binary } = proxyInstall();
     const { child } = await startProxy(
       binary,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+      }),
     );
     await waitFor("the check", () => readState(cache, root).latest === "9.9.9");
     expect(readState(cache, root).command).toBe("bun add -g fbi-proxy@latest");
@@ -458,7 +471,11 @@ describe("the running proxy", () => {
     const { root, binary } = proxyInstall();
     const { child, out } = await startProxy(
       binary,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root, CI: "true" }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+        CI: "true",
+      }),
     );
     await new Promise((r) => setTimeout(r, 1500));
     expect(stateFiles(cache)).toEqual([]);
@@ -480,7 +497,11 @@ describe("the running proxy", () => {
     const before = fs.readFileSync(stateFile(cache, root), "utf8");
     const { child, out } = await startProxy(
       binary,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root, SUDO_USER: "someone" }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+        SUDO_USER: "someone",
+      }),
     );
     await new Promise((r) => setTimeout(r, 1500));
     expect(out.stderr).not.toContain("[update]");
@@ -489,12 +510,324 @@ describe("the running proxy", () => {
     child.kill("SIGTERM");
   });
 
+  /**
+   * A user whose cache is $HOME/.cache, and a project whose .env names
+   * another one. Each cache holds a notice, of its own version.
+   */
+  function userAndProject(root: string) {
+    const home = tmp("fbi-home-");
+    const project = tmp("fbi-project-");
+    const theirs = tmp("fbi-project-cache-");
+    seedState(
+      path.join(home, ".cache"),
+      root,
+      "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+    );
+    seedState(
+      theirs,
+      root,
+      "latest=6.6.6\ncommand=bun add -g fbi-proxy@latest\n",
+    );
+    const dotenv = () =>
+      fs.writeFileSync(
+        path.join(project, ".env"),
+        `XDG_CACHE_HOME=${theirs}\nnpm_config_registry=http://127.0.0.1:9/\n`,
+      );
+    const env = userEnv("", { HOME: home });
+    for (const name of Object.keys(env)) {
+      if (/^(npm_|xdg_|updates_env$)/i.test(name)) delete env[name];
+    }
+    return { project, theirs, dotenv, env };
+  }
+
+  // Linux tells the user's variables from the file's; elsewhere the proxy
+  // stays silent, which the daemon's test covers.
+  it.skipIf(process.platform !== "linux")(
+    "goes by the user's settings, not those of a .env where the command runs",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, dotenv, env } = userAndProject(root);
+      dotenv();
+      const child = spawn("bun", [cliFile, "--dev"], {
+        cwd: project,
+        env: {
+          ...env,
+          FBI_PROXY_PORT: String(await getPort()),
+          FBI_PROXY_ROUTES: path.join(projectRoot, "routes.yaml"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      children.push(child);
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      await waitFor("the notice", () =>
+        stderr.includes("(FBI_PROXY_UPDATES=off"),
+      );
+      // The installed proxy, started by the CLI.
+      expect(stdout).toContain(binary);
+      expect(stderr).toContain("[update] fbi-proxy 9.9.9 is available");
+      expect(stderr).not.toContain("6.6.6");
+      child.kill("SIGTERM");
+    },
+  );
+
+  /**
+   * What `fbi-proxy setup` registers with oxmgr when run in `cwd`. setup is
+   * for macOS: elsewhere the platform is a stand-in, and so is oxmgr
+   * everywhere. It writes down its arguments and fails, so that setup stops
+   * there and changes nothing on this machine.
+   */
+  async function registerDaemon(
+    cliFile: string,
+    cwd: string,
+    env: Record<string, string | undefined>,
+  ) {
+    const fakes = tmp("fbi-fakes-");
+    const log = path.join(fakes, "oxmgr-was-asked");
+    fs.writeFileSync(
+      path.join(fakes, "oxmgr"),
+      `#!/bin/sh\n[ "$1" = start ] || exit 0\nprintf '%s\\n' "$@" > '${log}'\nexit 1\n`,
+    );
+    fs.chmodSync(path.join(fakes, "oxmgr"), 0o755);
+    const mac = path.join(fakes, "mac.ts");
+    fs.writeFileSync(
+      mac,
+      'Object.defineProperty(process, "platform", { value: "darwin" });\n',
+    );
+    // The platform package of the stand-in platform.
+    const darwin = path.resolve(
+      path.dirname(cliFile),
+      `../../fbi-proxy-darwin-${process.arch}`,
+    );
+    fs.mkdirSync(path.join(darwin, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(darwin, "package.json"), "{}");
+    fs.copyFileSync(builtProxy, path.join(darwin, "bin", "fbi-proxy"));
+    const child = spawn("bun", ["--preload", mac, cliFile, "setup"], {
+      cwd,
+      env: { ...env, PATH: `${fakes}${path.delimiter}${process.env.PATH}` },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let stdout = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    await new Promise((resolve) => child.on("close", resolve));
+    const args = fs.readFileSync(log, "utf8").trimEnd().split("\n");
+    const registered: Record<string, string> = Object.fromEntries(
+      args
+        .filter((_, i) => args[i - 1] === "--env")
+        .map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]),
+    );
+    return { env: registered, command: args.at(-1)!, stdout };
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "the daemon `setup` registers does not go by a .env where setup ran",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, dotenv, env } = userAndProject(root);
+
+      // Without the file, the daemon looks for updates.
+      const { env: own } = await registerDaemon(cliFile, project, env);
+      expect(own.UPDATES_ENV).toBeUndefined();
+      const first = await startProxy(binary, own);
+      await waitFor("the notice", () => first.out.stderr.includes("9.9.9"));
+      first.child.kill("SIGTERM");
+
+      dotenv();
+      const { env: registered } = await registerDaemon(cliFile, project, env);
+      expect(registered.FBI_PROXY_PACKAGE_ROOT).toBe(fs.realpathSync(root));
+      expect(registered).not.toHaveProperty("XDG_CACHE_HOME");
+      expect(registered).not.toHaveProperty("npm_config_registry");
+      const second = await startProxy(binary, registered);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(second.out.stderr).not.toContain("6.6.6");
+      second.child.kill("SIGTERM");
+
+      // npm hands on the settings of a project's .npmrc (`npm run`, npx).
+      fs.rmSync(path.join(project, ".env"));
+      fs.writeFileSync(path.join(project, ".npmrc"), "");
+      const { env: byNpm, stdout } = await registerDaemon(cliFile, project, {
+        ...env,
+        npm_command: "run-script",
+        npm_config_local_prefix: project,
+        npm_config_registry: "http://127.0.0.1:9/",
+      });
+      expect(byNpm.FBI_PROXY_UPDATES).toBe("off");
+      expect(byNpm).not.toHaveProperty("npm_config_registry");
+      expect(stdout).toContain("[setup] the daemon will not look for updates");
+    },
+  );
+
+  /** A project's registry: it offers 6.6.6 and writes down who asks. */
+  async function projectRegistry() {
+    const asked: string[] = [];
+    const server = createServer((req, res) => {
+      asked.push(req.url ?? "");
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ version: "6.6.6" }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    return { asked, url, close: () => server.close() };
+  }
+
+  // oxmgr starts a daemon with its own environment, and the definition's
+  // variables on top. Its own is that of whatever first started oxmgr.
+  it.skipIf(process.platform === "win32")(
+    "the daemon goes by what `setup` registered, not by what oxmgr was started with",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const theirs = await projectRegistry();
+      const { project, theirs: theirCache, env } = userAndProject(root);
+      const home = env.HOME!;
+      const { env: registered } = await registerDaemon(cliFile, project, {
+        ...env,
+        npm_config_registry: registryUrl,
+      });
+      expect(registered.npm_config_registry).toBe(registryUrl);
+      // A check is due (setup itself found a recent one, and started none).
+      fs.rmSync(path.join(home, ".cache"), { recursive: true });
+      const { child } = await startProxy(binary, {
+        XDG_CACHE_HOME: theirCache,
+        NPM_CONFIG_REGISTRY: theirs.url,
+        npm_config_userconfig: path.join(project, ".npmrc"),
+        npm_command: "run-script",
+        npm_config_local_prefix: project,
+        UPDATES_ENV: "?HOME",
+        ...registered,
+      });
+      await waitFor(
+        "the check",
+        () => readState(path.join(home, ".cache"), root).latest === "9.9.9",
+      );
+      expect(theirs.asked).toEqual([]);
+      child.kill("SIGTERM");
+
+      // The user has no registry of their own: npm's default, not oxmgr's.
+      // Seeded, so that nothing is asked of it here.
+      const bare = await registerDaemon(cliFile, project, env);
+      seedState(
+        path.join(home, ".cache"),
+        root,
+        "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+      );
+      const second = await startProxy(binary, {
+        XDG_CACHE_HOME: theirCache,
+        npm_config_registry: theirs.url,
+        ...bare.env,
+      });
+      await waitFor("the notice", () => second.out.stderr.includes("9.9.9"));
+      expect(second.out.stderr).not.toContain("6.6.6");
+      expect(theirs.asked).toEqual([]);
+      second.child.kill("SIGTERM");
+      theirs.close();
+    },
+  );
+
+  // Before 1.20.2 `setup` could register the settings of the directory it
+  // ran in, and did not say so.
+  it("a daemon an earlier `setup` registered checks nothing until setup runs again", async () => {
+    const { root, binary } = proxyInstall();
+    const cache = tmp("fbi-cache-");
+    const theirs = await projectRegistry();
+    const definition = userEnv(cache, {
+      FBI_PROXY_PACKAGE_ROOT: root,
+      npm_config_registry: theirs.url,
+      NPM_CONFIG_REGISTRY: theirs.url,
+    });
+    const { child, out } = await startProxy(binary, definition);
+    await waitFor("the log line", () =>
+      out.stderr.includes("[update] not looking for updates"),
+    );
+    expect(out.stderr).toContain("`fbi-proxy setup`");
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(theirs.asked).toEqual([]);
+    expect(stateFiles(cache)).toEqual([]);
+    child.kill("SIGTERM");
+
+    const off = await startProxy(binary, {
+      ...definition,
+      FBI_PROXY_UPDATES: "off",
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(off.out.stderr).not.toContain("[update]");
+    off.child.kill("SIGTERM");
+    theirs.close();
+  });
+
+  // Not a check of updates, but the same rule: a global install runs the
+  // proxy it was installed with, whatever the directory holds.
+  it.skipIf(process.platform === "win32")(
+    "a global install does not run or register a build found where the command runs",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, env } = userAndProject(root);
+      const release = path.join(project, "target", "release");
+      const ran = path.join(project, "ran");
+      fs.mkdirSync(release, { recursive: true });
+      fs.writeFileSync(
+        path.join(release, "fbi-proxy"),
+        `#!/bin/sh\necho ran > '${ran}'\n`,
+        { mode: 0o755 },
+      );
+
+      const child = spawn("bun", [cliFile, "--dev"], {
+        cwd: project,
+        env: {
+          ...env,
+          FBI_PROXY_PORT: String(await getPort()),
+          FBI_PROXY_ROUTES: path.join(projectRoot, "routes.yaml"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      children.push(child);
+      let stdout = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.resume();
+      await waitFor(
+        "the proxy",
+        () => fs.existsSync(ran) || stdout.includes("FBI Proxy listening on"),
+      );
+      expect(fs.existsSync(ran)).toBe(false);
+      expect(stdout).toContain(binary);
+      child.kill("SIGTERM");
+
+      const { command } = await registerDaemon(cliFile, project, env);
+      expect(command).toContain(
+        `fbi-proxy-darwin-${process.arch}/bin/fbi-proxy --tls`,
+      );
+      expect(command).not.toContain(project);
+    },
+  );
+
   it("does nothing for a build that is not installed", async () => {
     const cache = tmp("fbi-cache-");
     const { root } = proxyInstall();
     const { child, out } = await startProxy(
       builtProxy,
-      userEnv(cache, { FBI_PROXY_PACKAGE_ROOT: root }),
+      userEnv(cache, {
+        FBI_PROXY_UPDATE_ENV: "*",
+        FBI_PROXY_PACKAGE_ROOT: root,
+      }),
     );
     await new Promise((r) => setTimeout(r, 1500));
     expect(stateFiles(cache)).toEqual([]);
@@ -519,6 +852,7 @@ describe("proxyUpdateEnv", () => {
     );
     expect(env).toEqual({
       FBI_PROXY_PACKAGE_ROOT: installed,
+      FBI_PROXY_UPDATE_ENV: "*",
       FBI_PROXY_UPDATES: "off",
       NO_UPDATE_NOTIFIER: "1",
       XDG_CACHE_HOME: "/c",

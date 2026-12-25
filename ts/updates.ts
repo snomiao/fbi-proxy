@@ -9,7 +9,13 @@
  * by itself: the proxy fronts other services.
  */
 import yargs from "yargs";
-import { packageRoot, upgrade, versionAt } from "../updates.mjs";
+import {
+  packageRoot,
+  steers,
+  updateEnv,
+  upgrade,
+  versionAt,
+} from "../updates.mjs";
 import { packageVersion } from "./packageVersion";
 
 export const PKG = "fbi-proxy";
@@ -62,6 +68,11 @@ const UPDATE_ENV = [
  * The environment the Rust proxy needs to look for updates while it runs:
  * the package it was installed with (FBI_PROXY_PACKAGE_ROOT; the binary sits
  * in a package of its own, one per platform), and the user's switches.
+ *
+ * Only the user's own settings: not those of a `.env` or `.npmrc` in the
+ * directory the command runs in. UPDATES_ENV names what else in the proxy's
+ * environment (HOME and PATH, for the daemon) is not the user's. Where the
+ * two cannot be told apart, the proxy looks for no updates.
  */
 export function proxyUpdateEnv(
   env: Record<string, string | undefined> = process.env,
@@ -70,9 +81,35 @@ export function proxyUpdateEnv(
   const out: Record<string, string> = {};
   const root = packageRoot(from, PKG);
   if (root) out.FBI_PROXY_PACKAGE_ROOT = root;
+  const { env: own, blocked } = updateEnv(env);
   for (const name of UPDATE_ENV) {
-    const value = env[name];
-    if (value) out[name] = value;
+    const value = own[name];
+    if (value && !(blocked && steers(name))) out[name] = value;
   }
+  if (env.UPDATES_ENV) out.UPDATES_ENV = env.UPDATES_ENV;
+  if (blocked) out.FBI_PROXY_UPDATES = "off";
+  // Everything else in the proxy's environment is accounted for as well.
+  out.FBI_PROXY_UPDATE_ENV = "*";
   return out;
+}
+
+/**
+ * The variables of the daemon `setup` registers: `vars`, and what the proxy
+ * needs to look for updates. The daemon also inherits whatever its process
+ * manager was started with, perhaps in some project's directory, so
+ * FBI_PROXY_UPDATE_ENV names the ones registered here: of the others, none
+ * decides where an update comes from (rs/fbi-proxy.rs).
+ */
+export function daemonEnv(
+  vars: Record<string, string>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const out = { ...vars, ...proxyUpdateEnv(env) };
+  delete out.FBI_PROXY_UPDATE_ENV;
+  return { ...out, FBI_PROXY_UPDATE_ENV: Object.keys(out).join(" ") };
+}
+
+/** Why a daemon registered from here would not look for updates, or null. */
+export function daemonBlocked(): string | null {
+  return updateEnv().blocked;
 }
