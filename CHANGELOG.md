@@ -1,3 +1,9 @@
+## [1.20.2](https://github.com/snomiao/fbi-proxy/compare/v1.20.1...v1.20.2) (2026-12-25)
+
+### Bug Fixes
+
+- updates never follow a project directory's settings (updates template v6) ([#17](https://github.com/snomiao/fbi-proxy/issues/17)) ([7254a8b](https://github.com/snomiao/fbi-proxy/commit/7254a8bc9fd32e3b0d3c755a200616af2acba062))
+
 ## [1.20.1](https://github.com/snomiao/fbi-proxy/compare/v1.20.0...v1.20.1) (2026-12-11)
 
 ### Bug Fixes
