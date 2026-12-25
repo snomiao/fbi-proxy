@@ -88,5 +88,28 @@ export function proxyUpdateEnv(
   }
   if (env.UPDATES_ENV) out.UPDATES_ENV = env.UPDATES_ENV;
   if (blocked) out.FBI_PROXY_UPDATES = "off";
+  // Everything else in the proxy's environment is accounted for as well.
+  out.FBI_PROXY_UPDATE_ENV = "*";
   return out;
+}
+
+/**
+ * The variables of the daemon `setup` registers: `vars`, and what the proxy
+ * needs to look for updates. The daemon also inherits whatever its process
+ * manager was started with, perhaps in some project's directory, so
+ * FBI_PROXY_UPDATE_ENV names the ones registered here: of the others, none
+ * decides where an update comes from (rs/fbi-proxy.rs).
+ */
+export function daemonEnv(
+  vars: Record<string, string>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const out = { ...vars, ...proxyUpdateEnv(env) };
+  delete out.FBI_PROXY_UPDATE_ENV;
+  return { ...out, FBI_PROXY_UPDATE_ENV: Object.keys(out).join(" ") };
+}
+
+/** Why a daemon registered from here would not look for updates, or null. */
+export function daemonBlocked(): string | null {
+  return updateEnv().blocked;
 }

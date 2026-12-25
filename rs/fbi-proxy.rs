@@ -1368,6 +1368,18 @@ fn spawn_update_watch() {
     let Some(root) = installed_package_root() else {
         return;
     };
+    // The definition of a daemon that a `setup` before FBI_PROXY_UPDATE_ENV
+    // registered may hold settings of the directory it ran in, unmarked.
+    if std::env::var_os(UPDATE_ENV).is_none() {
+        let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        let off = std::env::var("FBI_PROXY_UPDATES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+        if !off && !["CI", "SUDO_USER", "NO_UPDATE_NOTIFIER", "FBI_PROXY_NO_UPDATE_NOTIFIER"].into_iter().any(set) {
+            eprintln!(
+                "[update] not looking for updates: an earlier fbi-proxy registered this daemon. Run `fbi-proxy setup` again to turn them on."
+            );
+        }
+        return;
+    }
     let watch = move || {
         use std::io::Write;
         let config = update_check::Config {
@@ -1397,6 +1409,58 @@ fn spawn_update_watch() {
     }
 }
 
+/// Which variables the one who started this proxy accounts for (ts/updates.ts):
+/// `*`, all of them (the CLI, which marks what is not the user's), or the
+/// names in the daemon's definition. Unset in a definition of an earlier `setup`.
+const UPDATE_ENV: &str = "FBI_PROXY_UPDATE_ENV";
+
+/// A daemon gets its definition's variables on top of those its process
+/// manager was started with, which may be some project's. Marks the latter as
+/// not the user's (`UPDATES_ENV`, update_check.rs), so that none of them
+/// decides where an update comes from. Call first thing in `main`.
+fn mark_inherited_update_env() {
+    let Ok(names) = std::env::var(UPDATE_ENV) else { return };
+    if names == "*" {
+        return;
+    }
+    let given = std::env::var("UPDATES_ENV").unwrap_or_default();
+    let vars: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
+    let marks = marks_for_daemon(&names, &given, &vars);
+    // SAFETY: first thing in main, before any other thread exists.
+    unsafe {
+        std::env::set_var("UPDATES_ENV", marks);
+        // They would say that npm gave the settings registered here.
+        std::env::remove_var("npm_command");
+        std::env::remove_var("npm_execpath");
+    }
+}
+
+/// `UPDATES_ENV` for a daemon whose definition holds `names`: what it says
+/// itself about those (`given`, unless that too was inherited), and `-NAME`
+/// for every other one of `vars` that steers an update.
+fn marks_for_daemon(names: &str, given: &str, vars: &[String]) -> String {
+    let registered = |name: &str| names.split(' ').any(|n| n == name);
+    let own = given.split(' ').filter(|word| registered("UPDATES_ENV") && word.get(1..).is_some_and(registered));
+    let inherited = vars.iter().filter(|name| update_check::steers(name) && !registered(name));
+    own.map(str::to_string).chain(inherited.map(|name| format!("-{name}"))).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod update_env_tests {
+    use super::marks_for_daemon;
+
+    #[test]
+    fn marks_what_the_definition_does_not_name() {
+        let vars: Vec<String> =
+            ["HOME", "PATH", "npm_config_registry", "XDG_CACHE_HOME", "RUST_LOG"].map(String::from).to_vec();
+        assert_eq!(marks_for_daemon("HOME PATH", "?HOME", &vars), "-npm_config_registry -XDG_CACHE_HOME");
+        assert_eq!(
+            marks_for_daemon("HOME PATH npm_config_registry UPDATES_ENV", "?PATH -XDG_CACHE_HOME", &vars),
+            "?PATH -XDG_CACHE_HOME"
+        );
+    }
+}
+
 /// The npm package this proxy was installed with. The binary sits in a
 /// package of its own (one per platform), so the CLI that starts it, or the
 /// daemon `fbi-proxy setup` registers, names the package in
@@ -1412,6 +1476,7 @@ fn installed_package_root() -> Option<std::path::PathBuf> {
 }
 
 fn main() {
+    mark_inherited_update_env();
     env_logger::init();
 
     let matches = Command::new(env!("CARGO_CRATE_NAME"))
