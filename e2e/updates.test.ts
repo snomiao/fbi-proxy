@@ -351,6 +351,10 @@ describe("the running proxy", () => {
     );
     const bin = path.join(modules, `fbi-proxy-${platformKey}`, "bin");
     fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(modules, `fbi-proxy-${platformKey}`, "package.json"),
+      JSON.stringify({ name: "fbi-proxy", version: packageVersion }),
+    );
     const binary = path.join(bin, `fbi-proxy${exe}`);
     fs.copyFileSync(builtProxy, binary);
     fs.chmodSync(binary, 0o755);
@@ -488,6 +492,158 @@ describe("the running proxy", () => {
     expect(stateFiles(cache)).toEqual([path.basename(stateFile(cache, root))]);
     child.kill("SIGTERM");
   });
+
+  /**
+   * A user whose cache is $HOME/.cache, and a project whose .env names
+   * another one. Each cache holds a notice, of its own version.
+   */
+  function userAndProject(root: string) {
+    const home = tmp("fbi-home-");
+    const project = tmp("fbi-project-");
+    const theirs = tmp("fbi-project-cache-");
+    seedState(
+      path.join(home, ".cache"),
+      root,
+      "latest=9.9.9\ncommand=bun add -g fbi-proxy@latest\n",
+    );
+    seedState(
+      theirs,
+      root,
+      "latest=6.6.6\ncommand=bun add -g fbi-proxy@latest\n",
+    );
+    const dotenv = () =>
+      fs.writeFileSync(
+        path.join(project, ".env"),
+        `XDG_CACHE_HOME=${theirs}\nnpm_config_registry=http://127.0.0.1:9/\n`,
+      );
+    const env = userEnv("", { HOME: home });
+    for (const name of Object.keys(env)) {
+      if (/^(npm_|xdg_|updates_env$)/i.test(name)) delete env[name];
+    }
+    return { project, theirs, dotenv, env };
+  }
+
+  // Linux tells the user's variables from the file's; elsewhere the proxy
+  // stays silent, which the daemon's test covers.
+  it.skipIf(process.platform !== "linux")(
+    "goes by the user's settings, not those of a .env where the command runs",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, dotenv, env } = userAndProject(root);
+      dotenv();
+      const child = spawn("bun", [cliFile, "--dev"], {
+        cwd: project,
+        env: {
+          ...env,
+          FBI_PROXY_PORT: String(await getPort()),
+          FBI_PROXY_ROUTES: path.join(projectRoot, "routes.yaml"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      children.push(child);
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      await waitFor("the notice", () =>
+        stderr.includes("(FBI_PROXY_UPDATES=off"),
+      );
+      // The installed proxy, started by the CLI.
+      expect(stdout).toContain(binary);
+      expect(stderr).toContain("[update] fbi-proxy 9.9.9 is available");
+      expect(stderr).not.toContain("6.6.6");
+      child.kill("SIGTERM");
+    },
+  );
+
+  /**
+   * What `fbi-proxy setup` registers with oxmgr when run in `cwd`. setup is
+   * for macOS: elsewhere the platform is a stand-in, and so is oxmgr
+   * everywhere. It writes down its arguments and fails, so that setup stops
+   * there and changes nothing on this machine.
+   */
+  async function daemonEnv(
+    cliFile: string,
+    cwd: string,
+    env: Record<string, string | undefined>,
+  ) {
+    const fakes = tmp("fbi-fakes-");
+    const log = path.join(fakes, "oxmgr-was-asked");
+    fs.writeFileSync(
+      path.join(fakes, "oxmgr"),
+      `#!/bin/sh\n[ "$1" = start ] || exit 0\nprintf '%s\\n' "$@" > '${log}'\nexit 1\n`,
+    );
+    fs.chmodSync(path.join(fakes, "oxmgr"), 0o755);
+    const mac = path.join(fakes, "mac.ts");
+    fs.writeFileSync(
+      mac,
+      'Object.defineProperty(process, "platform", { value: "darwin" });\n',
+    );
+    // The binary of the working directory comes first (ts/buildFbiProxy.ts),
+    // and a stand-in platform has no package here.
+    fs.mkdirSync(path.join(cwd, "target", "release"), { recursive: true });
+    fs.copyFileSync(
+      builtProxy,
+      path.join(cwd, "target", "release", "fbi-proxy"),
+    );
+    const child = spawn("bun", ["--preload", mac, cliFile, "setup"], {
+      cwd,
+      env: { ...env, PATH: `${fakes}${path.delimiter}${process.env.PATH}` },
+      stdio: "ignore",
+    });
+    await new Promise((resolve) => child.on("close", resolve));
+    const args = fs.readFileSync(log, "utf8").split("\n");
+    return Object.fromEntries(
+      args
+        .filter((_, i) => args[i - 1] === "--env")
+        .map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]),
+    );
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "the daemon `setup` registers does not go by a .env where setup ran",
+    async () => {
+      const { root, binary } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, dotenv, env } = userAndProject(root);
+
+      // Without the file, the daemon looks for updates.
+      const own = await daemonEnv(cliFile, project, env);
+      expect(own.UPDATES_ENV).toBeUndefined();
+      const first = await startProxy(binary, own);
+      await waitFor("the notice", () => first.out.stderr.includes("9.9.9"));
+      first.child.kill("SIGTERM");
+
+      dotenv();
+      const registered = await daemonEnv(cliFile, project, env);
+      expect(registered.FBI_PROXY_PACKAGE_ROOT).toBe(fs.realpathSync(root));
+      expect(registered).not.toHaveProperty("XDG_CACHE_HOME");
+      expect(registered).not.toHaveProperty("npm_config_registry");
+      const second = await startProxy(binary, registered);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(second.out.stderr).not.toContain("6.6.6");
+      second.child.kill("SIGTERM");
+
+      // npm hands on the settings of a project's .npmrc (`npm run`, npx).
+      fs.rmSync(path.join(project, ".env"));
+      fs.writeFileSync(path.join(project, ".npmrc"), "");
+      const byNpm = await daemonEnv(cliFile, project, {
+        ...env,
+        npm_command: "run-script",
+        npm_config_local_prefix: project,
+        npm_config_registry: "http://127.0.0.1:9/",
+      });
+      expect(byNpm.FBI_PROXY_UPDATES).toBe("off");
+      expect(byNpm).not.toHaveProperty("npm_config_registry");
+    },
+  );
 
   it("does nothing for a build that is not installed", async () => {
     const cache = tmp("fbi-cache-");
