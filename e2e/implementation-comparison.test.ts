@@ -93,7 +93,9 @@ describe("Implementation Comparison: Rust vs TypeScript", () => {
 
         tsProxy!.stdout!.on("data", (data) => {
           const output = data.toString();
-          if (output.includes("Proxy server running on port")) {
+          // The proxy's own line, which the CLI passes on: "Proxy server
+          // running on port" comes before it listens.
+          if (output.includes("FBI Proxy listening on")) {
             clearTimeout(timeout);
             resolve(void 0);
           }
