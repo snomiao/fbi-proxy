@@ -53,13 +53,16 @@ This directory contains end-to-end tests for both the Rust and TypeScript implem
 ### Test Commands
 
 ```bash
-# Run all E2E tests once
+# Check HTTPS forwarding over loopback, then run the Vitest E2E suite
 bun run test:e2e
+
+# Also check the live GitHub /zen endpoint (subject to public API limits)
+FBI_PROXY_TEST_GITHUB=1 bun run test:e2e
 
 # Run E2E tests in watch mode
 bun run test:e2e:watch
 
-# Run all tests (including E2E)
+# Run the Vitest suite (including E2E)
 bun run test
 
 # Run tests with UI

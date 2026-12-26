@@ -86,16 +86,25 @@ enum RouteDecision {
 
 impl FBIProxy {
     pub fn new(domain_filter: Option<String>, compiled_routes: Vec<CompiledRoute>) -> Self {
+        Self::with_upstream_tls(
+            domain_filter,
+            compiled_routes,
+            hyper_rustls::HttpsConnectorBuilder::new().with_webpki_roots(),
+        )
+    }
+
+    fn with_upstream_tls(
+        domain_filter: Option<String>,
+        compiled_routes: Vec<CompiledRoute>,
+        tls: hyper_rustls::HttpsConnectorBuilder<hyper_rustls::builderstates::WantsSchemes>,
+    ) -> Self {
         let mut http = HttpConnector::new();
         // Connect timeout — avoid hanging on unreachable hosts.
         http.set_connect_timeout(Some(Duration::from_secs(3)));
         // Allow http:// scheme through the HTTPS-enabled connector below.
         http.enforce_http(false);
 
-        // HttpsConnector handles both http:// and https:// upstream URLs,
-        // using Mozilla's webpki root store for TLS validation.
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+        let https = tls
             .https_or_http()
             .enable_http1()
             .wrap_connector(http);
@@ -1711,6 +1720,9 @@ TRY RUN:
         }
     });
 }
+
+#[cfg(test)]
+mod https_upstream;
 
 #[cfg(test)]
 mod tests {

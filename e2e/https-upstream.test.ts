@@ -15,10 +15,12 @@ const __dirname = path.dirname(__filename);
  * causes the proxy to establish a TLS connection to the upstream and
  * forward the request transparently.
  *
- * Uses api.github.com — public, stable, no auth required. The /zen
- * endpoint returns one short zen sentence per request.
+ * This optional smoke test uses the public GitHub API. Shared runners
+ * can exhaust its anonymous quota. The regular E2E suite checks the
+ * same forwarding path against a local TLS server in rs/https_upstream.rs.
  */
-describe("FBI Proxy HTTPS upstream (R5)", () => {
+const liveGitHub = process.env.FBI_PROXY_TEST_GITHUB === "1";
+describe.runIf(liveGitHub)("FBI Proxy HTTPS upstream (R5)", () => {
   let proxyProcess: ChildProcess | null = null;
   let proxyPort: number;
   let routesFilePath: string;
@@ -90,7 +92,10 @@ describe("FBI Proxy HTTPS upstream (R5)", () => {
       headers: { Host: "anything.example" },
       redirect: "manual",
     });
-    expect(response.status).toBe(200);
+    expect(
+      response.status,
+      `GitHub /zen, requests remaining: ${response.headers.get("x-ratelimit-remaining") ?? "unknown"}`,
+    ).toBe(200);
     const body = await response.text();
     // GitHub /zen returns a short text line; assert non-empty.
     expect(body.length).toBeGreaterThan(0);
@@ -103,7 +108,10 @@ describe("FBI Proxy HTTPS upstream (R5)", () => {
       headers: { Host: "anything.example" },
       redirect: "manual",
     });
-    expect(response.status).toBe(200);
+    expect(
+      response.status,
+      `GitHub /zen, requests remaining: ${response.headers.get("x-ratelimit-remaining") ?? "unknown"}`,
+    ).toBe(200);
     // x-github-* headers are GitHub-specific; their presence proves we
     // actually reached api.github.com via TLS (not a local fallback).
     const hasGithubHeader = Array.from(response.headers.keys()).some((k) =>
