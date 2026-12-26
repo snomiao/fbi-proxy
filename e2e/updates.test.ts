@@ -173,9 +173,10 @@ async function waitFor(what: string, ok: () => boolean, ms = 15000) {
 function run(
   args: string[],
   env: Record<string, string | undefined>,
+  cwd = projectRoot,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("bun", args, { cwd: projectRoot, env });
+    const child = spawn("bun", args, { cwd, env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -280,6 +281,40 @@ describe("fbi-proxy upgrade --check", () => {
       expect(fs.readFileSync(npm.log, "utf8")).toBe(
         "install -g fbi-proxy@latest\n",
       );
+    },
+  );
+
+  // Whether a command installs unasked is the user's to say. The first case
+  // is the control: their own `auto` does install.
+  const AUTO = "FBI_PROXY_UPDATES=auto\n";
+  it.skipIf(process.platform === "win32").each([
+    { dotenv: "FOO=1\n", user: "auto", checks: true, installs: true },
+    { dotenv: AUTO, user: undefined, checks: true, installs: false },
+    { dotenv: AUTO, user: "notify", checks: true, installs: false },
+    { dotenv: AUTO, user: "off", checks: false, installs: false },
+    { dotenv: AUTO, user: "auto", checks: true, installs: false },
+  ])(
+    "a command beside a .env with $dotenv, the user's own being $user: checks $checks, installs $installs",
+    async ({ dotenv, user, checks, installs }) => {
+      const npm = npmInstall();
+      const cache = tmp("fbi-cache-");
+      const project = tmp("fbi-project-");
+      fs.writeFileSync(path.join(project, ".env"), dotenv);
+      const root = path.dirname(path.dirname(npm.cli));
+      const env = {
+        ...npm.env(cache),
+        ...(user && { FBI_PROXY_UPDATES: user }),
+      };
+      await run([npm.cli, "--dev", "--version"], env, project);
+      if (checks) {
+        await waitFor("the check", () => !!readState(cache, root).checked);
+        expect(readState(cache, root).latest).toBe("9.9.9");
+      }
+      if (installs) await waitFor("the install", () => fs.existsSync(npm.log));
+      // An install would come right after the check.
+      else await new Promise((r) => setTimeout(r, 1000));
+      expect(fs.existsSync(npm.log)).toBe(installs);
+      if (!checks) expect(stateFiles(cache)).toEqual([]);
     },
   );
 });
@@ -736,6 +771,77 @@ describe("the running proxy", () => {
       expect(theirs.asked).toEqual([]);
       second.child.kill("SIGTERM");
       theirs.close();
+    },
+  );
+
+  // The level, too: the first case is the control, the user's own `auto`.
+  it.skipIf(process.platform === "win32").each([
+    [
+      "installs for an `auto` that `setup` registered",
+      "FBI_PROXY_UPDATES",
+      "",
+      true,
+    ],
+    [
+      "installs nothing for one that only oxmgr was started with",
+      "",
+      "",
+      false,
+    ],
+    [
+      "installs nothing for one that the CLI marked as a .env's",
+      "*",
+      "-FBI_PROXY_UPDATES",
+      false,
+    ],
+  ])("the proxy %s", async (_, names, marks, installs) => {
+    const cache = tmp("fbi-cache-");
+    const { root, binary } = proxyInstall();
+    const fakes = tmp("fbi-fakes-");
+    const log = path.join(fakes, "bun-was-asked");
+    fs.writeFileSync(
+      path.join(fakes, "bun"),
+      `#!/bin/sh\necho "$@" >> '${log}'\n`,
+      { mode: 0o755 },
+    );
+    const definition: Record<string, string | undefined> = userEnv(cache, {
+      PATH: `${fakes}${path.delimiter}${process.env.PATH}`,
+      FBI_PROXY_PACKAGE_ROOT: root,
+    });
+    const { child } = await startProxy(binary, {
+      ...definition,
+      FBI_PROXY_UPDATES: "auto",
+      FBI_PROXY_UPDATE_ENV:
+        names === "*" ? names : [...Object.keys(definition), names].join(" "),
+      UPDATES_ENV: marks,
+    });
+    await waitFor("the check", () => !!readState(cache, root).checked);
+    if (installs) await waitFor("the install", () => fs.existsSync(log));
+    else await new Promise((r) => setTimeout(r, 1000));
+    expect(fs.existsSync(log)).toBe(installs);
+    if (installs)
+      expect(fs.readFileSync(log, "utf8")).toBe("add -g fbi-proxy@9.9.9\n");
+    child.kill("SIGTERM");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "`setup` registers the user's own level, and no `auto` of a .env",
+    async () => {
+      const { root } = proxyInstall();
+      const cliFile = path.join(root, "dist", "cli.js");
+      fs.cpSync(path.join(installed, "dist"), path.dirname(cliFile), {
+        recursive: true,
+      });
+      const { project, env } = userAndProject(root);
+      fs.writeFileSync(path.join(project, ".env"), "FBI_PROXY_UPDATES=auto\n");
+      for (const user of [undefined, "notify", "off"]) {
+        const { env: registered } = await registerDaemon(cliFile, project, {
+          ...env,
+          ...(user && { FBI_PROXY_UPDATES: user }),
+        });
+        expect(registered.FBI_PROXY_UPDATES).toBe(user);
+        expect(registered.FBI_PROXY_UPDATE_ENV).toBeTruthy();
+      }
     },
   );
 

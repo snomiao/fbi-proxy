@@ -1417,7 +1417,8 @@ const UPDATE_ENV: &str = "FBI_PROXY_UPDATE_ENV";
 /// A daemon gets its definition's variables on top of those its process
 /// manager was started with, which may be some project's. Marks the latter as
 /// not the user's (`UPDATES_ENV`, update_check.rs), so that none of them
-/// decides where an update comes from. Call first thing in `main`.
+/// decides where an update comes from or has one installed. Call first thing
+/// in `main`.
 fn mark_inherited_update_env() {
     let Ok(names) = std::env::var(UPDATE_ENV) else { return };
     if names == "*" {
@@ -1437,11 +1438,12 @@ fn mark_inherited_update_env() {
 
 /// `UPDATES_ENV` for a daemon whose definition holds `names`: what it says
 /// itself about those (`given`, unless that too was inherited), and `-NAME`
-/// for every other one of `vars` that steers an update.
+/// for every other one of `vars`: a registry, an `auto`, or what the user's
+/// npm configuration names.
 fn marks_for_daemon(names: &str, given: &str, vars: &[String]) -> String {
     let registered = |name: &str| names.split(' ').any(|n| n == name);
     let own = given.split(' ').filter(|word| registered("UPDATES_ENV") && word.get(1..).is_some_and(registered));
-    let inherited = vars.iter().filter(|name| update_check::steers(name) && !registered(name));
+    let inherited = vars.iter().filter(|name| !name.contains(char::is_whitespace) && !registered(name));
     own.map(str::to_string).chain(inherited.map(|name| format!("-{name}"))).collect::<Vec<_>>().join(" ")
 }
 
@@ -1452,10 +1454,10 @@ mod update_env_tests {
     #[test]
     fn marks_what_the_definition_does_not_name() {
         let vars: Vec<String> =
-            ["HOME", "PATH", "npm_config_registry", "XDG_CACHE_HOME", "RUST_LOG"].map(String::from).to_vec();
-        assert_eq!(marks_for_daemon("HOME PATH", "?HOME", &vars), "-npm_config_registry -XDG_CACHE_HOME");
+            ["HOME", "PATH", "npm_config_registry", "XDG_CACHE_HOME", "FBI_PROXY_UPDATES"].map(String::from).to_vec();
+        assert_eq!(marks_for_daemon("HOME PATH", "?HOME", &vars), "-npm_config_registry -XDG_CACHE_HOME -FBI_PROXY_UPDATES");
         assert_eq!(
-            marks_for_daemon("HOME PATH npm_config_registry UPDATES_ENV", "?PATH -XDG_CACHE_HOME", &vars),
+            marks_for_daemon("HOME PATH npm_config_registry FBI_PROXY_UPDATES UPDATES_ENV", "?PATH -XDG_CACHE_HOME", &vars),
             "?PATH -XDG_CACHE_HOME"
         );
     }
