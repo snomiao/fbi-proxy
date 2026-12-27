@@ -1,3 +1,9 @@
+## [1.20.3](https://github.com/snomiao/fbi-proxy/compare/v1.20.2...v1.20.3) (2026-12-27)
+
+### Bug Fixes
+
+- use trusted settings for updates with template v9 ([#18](https://github.com/snomiao/fbi-proxy/issues/18)) ([327df03](https://github.com/snomiao/fbi-proxy/commit/327df037faa5ad62fd1150db94364985fa4e1652))
+
 ## [1.20.2](https://github.com/snomiao/fbi-proxy/compare/v1.20.1...v1.20.2) (2026-12-25)
 
 ### Bug Fixes
